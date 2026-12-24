@@ -1,0 +1,26 @@
+# Backend (.NET)
+**/bin/
+**/obj/
+**/TestResults/
+**/artifacts/
+*.user
+*.suo
+*.cache
+
+# IDE and operating system files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+
+# Office temporary lock files
+~$*
+
+# Local certificates and secrets
+*.pfx
+*.p12
+secrets.json
+
