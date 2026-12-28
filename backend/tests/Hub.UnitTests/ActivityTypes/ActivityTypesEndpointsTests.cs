@@ -28,8 +28,11 @@ public sealed class ActivityTypesEndpointsTests
     public void ControllerDoesNotExposeAnOperationToChangeTheOriginOfAnExistingProperty()
     {
         var methods = typeof(ActivityTypesController).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly);
-        Assert.DoesNotContain(methods, method => method.GetCustomAttributes(typeof(HttpPutAttribute), true).Length > 0 ||
-            method.GetCustomAttributes(typeof(HttpPatchAttribute), true).Length > 0);
+        var put = Assert.Single(methods, method => method.GetCustomAttributes(typeof(HttpPutAttribute), true).Length > 0);
+        Assert.Equal(nameof(ActivityTypesController.UpdateDefaults), put.Name);
+        Assert.DoesNotContain(methods, method => method.GetCustomAttributes(typeof(HttpPatchAttribute), true).Length > 0);
+        Assert.DoesNotContain(typeof(UpdateActivityTypeDefaultsRequest).GetProperties(),
+            property => property.Name is "InternalName" or "SpecialProperties" or "PropertyType");
     }
 
     [Fact]
@@ -58,7 +61,7 @@ public sealed class ActivityTypesEndpointsTests
         var handler = new MetadataHandler();
         var reader = new HubSpotPropertyClient(new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") });
         var repository = new Repository();
-        var controller = new ActivityTypesController(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository));
+        var controller = new ActivityTypesController(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository), new UpdateActivityTypeDefaultsService(repository));
 
         var result = Assert.IsType<OkObjectResult>(await controller.FindProperty("campo", default));
 
@@ -106,7 +109,7 @@ public sealed class ActivityTypesEndpointsTests
     }
 
     private static ActivityTypesController Controller(Reader reader, Repository repository) =>
-        new(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository));
+        new(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository), new UpdateActivityTypeDefaultsService(repository));
 
     private sealed class MetadataHandler : HttpMessageHandler
     {

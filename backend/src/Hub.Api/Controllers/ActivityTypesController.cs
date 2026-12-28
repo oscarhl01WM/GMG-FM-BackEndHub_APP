@@ -1,4 +1,5 @@
 using Hub.Business.ActivityTypes;
+using Hub.Business.Activities;
 using Hub.Models.Enums;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -8,7 +9,7 @@ namespace Hub.Api.Controllers;
 [ApiController]
 [Authorize(Roles = nameof(UserRole.SuperAdmin))]
 [Route("api/v1/activity-types")]
-public sealed class ActivityTypesController(CreateActivityTypeService create, ActivityTypeQueryService query) : ControllerBase
+public sealed class ActivityTypesController(CreateActivityTypeService create, ActivityTypeQueryService query, UpdateActivityTypeDefaultsService defaults) : ControllerBase
 {
     [HttpGet("hubspot-properties/{internalName}")]
     [ProducesResponseType(typeof(HubSpotPropertyMetadata), StatusCodes.Status200OK)]
@@ -72,6 +73,31 @@ public sealed class ActivityTypesController(CreateActivityTypeService create, Ac
         return result is null ? NotFound(new { code = "not_found", message = "No se encontró el tipo." }) : Ok(result);
     }
 
+
+    [HttpPut("{id:guid}/defaults")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> UpdateDefaults(Guid id, [FromBody] UpdateActivityTypeDefaultsRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || string.IsNullOrEmpty(request.Version) || !ActivityCriteriaRules.IsValid(request.Criteria))
+            return BadRequest(new { code = "invalid_input", message = "Revisa los criterios proporcionados." });
+        byte[] version;
+        try { version = Convert.FromBase64String(request.Version); }
+        catch (FormatException) { return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." }); }
+        if (version.Length != 8) return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." });
+        var result = await defaults.UpdateAsync(id, version, request.Criteria, request.CompanyInternalName, cancellationToken);
+        return result switch
+        {
+            ActivityTypeDefaultsResult.Saved => NoContent(),
+            ActivityTypeDefaultsResult.NotFound => NotFound(new { code = "not_found", message = "No se encontró el tipo." }),
+            ActivityTypeDefaultsResult.Conflict => Conflict(new { code = "conflict", message = "El tipo cambió. Recarga e inténtalo de nuevo." }),
+            _ => BadRequest(new { code = "invalid_input", message = "Revisa los criterios proporcionados." })
+        };
+    }
+
     private IActionResult LookupError(PropertyLookupStatus status) => status switch
     {
         PropertyLookupStatus.InvalidInput => BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." }),
@@ -81,3 +107,5 @@ public sealed class ActivityTypesController(CreateActivityTypeService create, Ac
         _ => StatusCode(StatusCodes.Status502BadGateway, new { code = "invalid_response", message = "La respuesta de HubSpot no es válida." })
     };
 }
+
+public sealed record UpdateActivityTypeDefaultsRequest(string? Version, IReadOnlyList<ActivityCriterion>? Criteria, string? CompanyInternalName);

@@ -1,0 +1,137 @@
+using System.Data;
+using Hub.Business.ActivityTypes;
+using Hub.Business.Activities;
+using Hub.Business.Identity;
+using Hub.Models.Activities;
+using Hub.Repositories.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace Hub.Repositories.Activities;
+
+/// <summary>Persiste el catálogo y coordina la aplicación de respuestas por tipo.</summary>
+public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : IActivityCatalogRepository, IActivitySynchronizationStore
+{
+    public async Task<IReadOnlyList<ActivityListItem>> ListAsync(CancellationToken cancellationToken) =>
+        await (from activity in db.CatalogActivities.AsNoTracking()
+               join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
+               orderby activity.Name
+               select new ActivityListItem(activity.Id, activity.TypeId, type.Name, activity.Name,
+                   activity.AvailableForSelection, activity.CreatedBy, activity.CreatedAt,
+                   activity.LastEditedBy, activity.LastEditedAt)).ToArrayAsync(cancellationToken);
+
+
+    public async Task<ActivityDetail?> FindAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var result = await (from activity in db.CatalogActivities.AsNoTracking()
+                            join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
+                            where activity.Id == id
+                            select new { Activity = activity, TypeName = type.Name }).SingleOrDefaultAsync(cancellationToken);
+        if (result is null) return null;
+        var item = result.Activity;
+        return new(item.Id, item.TypeId, result.TypeName, item.Name, item.AvailableForSelection,
+            ActivityTypeQueryService.ReadSpecialProperties(item.SpecialProperties, true), ActivityTypeQueryService.ReadCriteria(item.Criteria),
+            item.CompanyInternalName, Convert.ToBase64String(item.Version), item.CreatedBy, item.CreatedAt,
+            item.LastEditedBy, item.LastEditedAt);
+    }
+
+    public async Task<ActivityConfigurationWriteResult> UpdateAsync(Guid id, byte[] expectedVersion,
+        string specialProperties, string criteria, string? companyInternalName, Guid actorId, CancellationToken cancellationToken)
+    {
+        var activity = await db.CatalogActivities.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (activity is null) return ActivityConfigurationWriteResult.NotFound;
+        if (!activity.Version.SequenceEqual(expectedVersion)) return ActivityConfigurationWriteResult.Conflict;
+        if (!ActivityConfigurationRules.IsValid(activity.SpecialProperties, specialProperties))
+            return ActivityConfigurationWriteResult.Invalid;
+        try { _ = ActivityTypeQueryService.ReadCriteria(criteria); }
+        catch (InvalidOperationException) { return ActivityConfigurationWriteResult.Invalid; }
+        db.Entry(activity).Property(item => item.Version).OriginalValue = expectedVersion;
+        activity.UpdateConfiguration(specialProperties, criteria, companyInternalName, actorId, clock.UtcNow);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            return ActivityConfigurationWriteResult.Saved;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return ActivityConfigurationWriteResult.Conflict;
+        }
+    }
+
+    public async Task<long> ReserveGenerationAsync(Guid typeId, CancellationToken cancellationToken)
+    {
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened) await db.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE [ACTIVITY_TYPE] SET [ActivitySyncGeneration] = [ActivitySyncGeneration] + 1 OUTPUT INSERTED.[ActivitySyncGeneration] WHERE [Id] = @id";
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "@id";
+            parameter.Value = typeId;
+            command.Parameters.Add(parameter);
+            var result = await command.ExecuteScalarAsync(cancellationToken);
+            if (result is not long generation) throw new InvalidOperationException("No se encontró el tipo de actividad.");
+            return generation;
+        }
+        finally
+        {
+            if (opened) await db.Database.CloseConnectionAsync();
+        }
+    }
+
+    public async Task<ActivitySynchronizationApplyResult> ApplyAsync(Guid typeId, long generation,
+        IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken cancellationToken)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var type = await db.ActivityTypes.FromSqlInterpolated(
+            $"SELECT * FROM [ACTIVITY_TYPE] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {typeId}")
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (type is null || type.ActivitySyncGeneration != generation)
+            return ActivitySynchronizationApplyResult.Obsolete;
+
+        var activities = await db.CatalogActivities.Where(item => item.TypeId == typeId).ToListAsync(cancellationToken);
+        var hashes = activities.ToDictionary(item => Convert.ToHexString(item.SourceValueHash), item => item.SourceValue, StringComparer.Ordinal);
+        var incoming = new Dictionary<string, ActivitySourceOption>(StringComparer.Ordinal);
+        foreach (var option in options)
+        {
+            if (option.Value is null || option.Label is null || !incoming.TryAdd(option.Value, option))
+                return ActivitySynchronizationApplyResult.Invalid;
+            var hash = Convert.ToHexString(CatalogActivity.SourceHash(option.Value));
+            if (hashes.TryGetValue(hash, out var sameHash) && !string.Equals(sameHash, option.Value, StringComparison.Ordinal))
+                return ActivitySynchronizationApplyResult.Invalid;
+            hashes[hash] = option.Value;
+        }
+
+        var now = clock.UtcNow;
+        var snapshot = activities.Select(item => new Activity(item.Id, item.TypeId, item.SourceValue,
+            item.Name, item.AvailableForSelection, item.CreatedBy, item.CreatedAt, item.LastEditedBy, item.LastEditedAt)).ToArray();
+        var reconciled = new ReconcileActivitiesService(Guid.NewGuid)
+            .Reconcile(typeId, snapshot, options, actorId, now, true);
+        var existing = activities.ToDictionary(item => item.Id);
+        foreach (var item in reconciled.Activities)
+        {
+            if (existing.TryGetValue(item.Id, out var current))
+                current.ApplySource(item.Name, item.AvailableForSelection, actorId, now);
+            else
+                db.CatalogActivities.Add(new CatalogActivity(item.Id, typeId, item.SourceValue, item.Name,
+                    item.AvailableForSelection, type.SpecialProperties, type.DefaultCriteria,
+                    type.DefaultCompanyInternalName, actorId, now));
+        }
+        var changed = reconciled.Created > 0 || reconciled.Updated > 0;
+
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return changed ? ActivitySynchronizationApplyResult.Updated : ActivitySynchronizationApplyResult.Unchanged;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            db.ChangeTracker.Clear();
+            return ActivitySynchronizationApplyResult.Conflict;
+        }
+    }
+}
