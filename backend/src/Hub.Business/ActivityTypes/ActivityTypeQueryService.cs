@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Hub.Models.ActivityTypes;
+using Hub.Business.Activities;
 
 namespace Hub.Business.ActivityTypes;
 
@@ -8,7 +9,8 @@ public sealed record ActivityOptionView(string Value, string Label, bool Hidden)
 public sealed record SpecialPropertyView(Guid Id, string Name, string PropertyType, bool IsLocal,
     bool IsRequiredForCompletion, string? InternalName, IReadOnlyList<ActivityOptionView>? Options);
 public sealed record ActivityTypeDetail(Guid Id, string Name, string InternalName, string PropertyType,
-    IReadOnlyList<SpecialPropertyView> SpecialProperties);
+    IReadOnlyList<SpecialPropertyView> SpecialProperties, IReadOnlyList<ActivityCriterion> DefaultCriteria,
+    string? DefaultCompanyInternalName, string Version);
 
 /// <summary>Proyecta los tipos persistidos a contratos de consulta sin exponer entidades internas.</summary>
 public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
@@ -23,10 +25,22 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
     {
         var item = await repository.FindByIdAsync(id, cancellationToken);
         return item is null ? null : new(item.Id, item.Name, item.InternalName, item.PropertyType,
-            ReadSpecialProperties(item.SpecialProperties));
+            ReadSpecialProperties(item.SpecialProperties), ReadCriteria(item.DefaultCriteria),
+            item.DefaultCompanyInternalName, Convert.ToBase64String(item.Version));
     }
 
-    private static IReadOnlyList<SpecialPropertyView> ReadSpecialProperties(string json)
+    public static IReadOnlyList<ActivityCriterion> ReadCriteria(string json)
+    {
+        try
+        {
+            var result = JsonSerializer.Deserialize<List<ActivityCriterion>>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (!ActivityCriteriaRules.IsValid(result)) throw InvalidConfiguration();
+            return result!;
+        }
+        catch (JsonException) { throw InvalidConfiguration(); }
+    }
+
+    public static IReadOnlyList<SpecialPropertyView> ReadSpecialProperties(string json, bool allowActivityLocalSelections = false)
     {
         try
         {
@@ -43,7 +57,8 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
                 var type = ReadString(entry, "propertyType", true);
                 var isLocal = ReadBoolean(entry, "isLocal");
                 var isRequired = ReadBoolean(entry, "isRequiredForCompletion");
-                if (!ActivityType.IsSupportedPropertyType(type) || (isLocal && type is not ("text" or "textarea")))
+                if (!ActivityType.IsSupportedPropertyType(type) || (isLocal && type is not ("text" or "textarea") &&
+                    !(allowActivityLocalSelections && type is "select" or "multiSelect")))
                     throw InvalidConfiguration();
 
                 string? internalName = null;
@@ -66,7 +81,7 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
                     }
                     options = mapped;
                 }
-                if (!isLocal && (type is "select" or "multiSelect") && options is null) throw InvalidConfiguration();
+                if ((type is "select" or "multiSelect") && options is null) throw InvalidConfiguration();
                 result.Add(new(id, name, type, isLocal, isRequired, internalName, options));
             }
             return result;

@@ -1,5 +1,6 @@
 using Hub.Models.Identity;
 using Hub.Models.ActivityTypes;
+using Hub.Models.Activities;
 using Hub.Models.Coverages;
 using Hub.Models.Students;
 using Microsoft.EntityFrameworkCore;
@@ -16,23 +17,47 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<StudentRecord> Students => Set<StudentRecord>();
     public DbSet<StudentSyncRun> StudentSyncRuns => Set<StudentSyncRun>();
     public DbSet<ActivityType> ActivityTypes => Set<ActivityType>();
+    public DbSet<CatalogActivity> CatalogActivities => Set<CatalogActivity>();
     public DbSet<RemotePropertyReservation> RemotePropertyReservations => Set<RemotePropertyReservation>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         var activityType = modelBuilder.Entity<ActivityType>();
         activityType.ToTable("ACTIVITY_TYPE", table =>
-            table.HasCheckConstraint("CK_ACTIVITY_TYPE_SpecialProperties_Json", "ISJSON([SpecialProperties]) = 1"));
+            {
+            table.HasCheckConstraint("CK_ACTIVITY_TYPE_SpecialProperties_Json", "ISJSON([SpecialProperties]) = 1");
+            table.HasCheckConstraint("CK_ACTIVITY_TYPE_DefaultCriteria_Json", "ISJSON([DefaultCriteria]) = 1");
+        });
         activityType.HasKey(x => x.Id);
         activityType.Property(x => x.Name).IsRequired();
         activityType.Property(x => x.InternalName).IsRequired();
         activityType.Property(x => x.PropertyType).HasMaxLength(32).IsRequired();
         activityType.Property(x => x.SpecialProperties).IsRequired();
+        activityType.Property(x => x.DefaultCriteria).HasDefaultValue("[]").IsRequired();
+        activityType.Property(x => x.ActivitySyncGeneration).HasDefaultValue(0L);
         activityType.Property(x => x.NormalizedName).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
         activityType.Property(x => x.NormalizedInternalName).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
         activityType.Property(x => x.Version).IsRowVersion();
         activityType.HasIndex(x => x.NormalizedName).IsUnique().HasDatabaseName("UX_ACTIVITY_TYPE_NormalizedName");
         activityType.HasIndex(x => x.NormalizedInternalName).IsUnique().HasDatabaseName("UX_ACTIVITY_TYPE_NormalizedInternalName");
+
+        var catalog = modelBuilder.Entity<CatalogActivity>();
+        catalog.ToTable("CATALOG_ACTIVITY", table =>
+        {
+            table.HasCheckConstraint("CK_CATALOG_ACTIVITY_SpecialProperties_Json", "ISJSON([SpecialProperties]) = 1");
+            table.HasCheckConstraint("CK_CATALOG_ACTIVITY_Criteria_Json", "ISJSON([Criteria]) = 1");
+        });
+        catalog.HasKey(x => x.Id);
+        catalog.Property(x => x.SourceValue).IsRequired();
+        catalog.Property(x => x.SourceValueHash).HasColumnType("binary(32)").IsRequired();
+        catalog.Property(x => x.Name).IsRequired();
+        catalog.Property(x => x.SpecialProperties).IsRequired();
+        catalog.Property(x => x.Criteria).IsRequired();
+        catalog.Property(x => x.Version).IsRowVersion();
+        catalog.HasOne<ActivityType>().WithMany().HasForeignKey(x => x.TypeId).OnDelete(DeleteBehavior.Restrict);
+        catalog.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedBy).OnDelete(DeleteBehavior.Restrict);
+        catalog.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.LastEditedBy).OnDelete(DeleteBehavior.Restrict);
+        catalog.HasIndex(x => new { x.TypeId, x.SourceValueHash }).IsUnique().HasDatabaseName("UX_CATALOG_ACTIVITY_Type_SourceHash");
 
         var reservation = modelBuilder.Entity<RemotePropertyReservation>();
         reservation.ToTable("REMOTE_PROPERTY_RESERVATION");

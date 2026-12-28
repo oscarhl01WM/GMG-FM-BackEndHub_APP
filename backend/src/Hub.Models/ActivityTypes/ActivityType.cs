@@ -37,6 +37,9 @@ public sealed class ActivityType
     public string NormalizedName { get; private set; } = null!;
     public string NormalizedInternalName { get; private set; } = null!;
     public string SpecialProperties { get; private set; } = "[]";
+    public string DefaultCriteria { get; private set; } = "[]";
+    public string? DefaultCompanyInternalName { get; private set; }
+    public long ActivitySyncGeneration { get; private set; }
     public byte[] Version { get; private set; } = [];
 
     /// <summary>Actualiza el nombre visible y su clave para sincronizar metadatos.</summary>
@@ -53,6 +56,17 @@ public sealed class ActivityType
         if (document.RootElement.ValueKind != JsonValueKind.Array)
             throw new ArgumentException("La configuración de propiedades debe ser una lista JSON.", nameof(json));
         SpecialProperties = json;
+    }
+
+
+    /// <summary>Conserva los criterios y la propiedad de Compañía para actividades nuevas.</summary>
+    public void UpdateDefaults(string criteria, string? companyInternalName)
+    {
+        using var document = JsonDocument.Parse(criteria);
+        if (document.RootElement.ValueKind != JsonValueKind.Array)
+            throw new ArgumentException("Los criterios deben ser una lista JSON.", nameof(criteria));
+        DefaultCriteria = criteria;
+        DefaultCompanyInternalName = companyInternalName;
     }
 
     /// <summary>Solo los tipos acordados pueden configurar un tipo de actividad.</summary>
