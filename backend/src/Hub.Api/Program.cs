@@ -14,6 +14,7 @@ using Hub.Business.Identity;
 using Hub.Business.PasswordRecovery;
 using Hub.Business.Users;
 using Hub.Business.Students;
+using Hub.Business.Routes;
 using Hub.Models.Identity;
 using Hub.Models.Enums;
 using Hub.Repositories.Identity;
@@ -22,6 +23,7 @@ using Hub.Repositories.Activities;
 using Hub.Repositories.Coverages;
 using Hub.Repositories.Persistence;
 using Hub.Repositories.Students;
+using Hub.Repositories.Routes;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -61,6 +63,11 @@ builder.Services.AddScoped<IActivityCatalogRepository>(services => services.GetR
 builder.Services.AddScoped<IActivitySynchronizationStore>(services => services.GetRequiredService<ActivityCatalogRepository>());
 builder.Services.AddScoped<IActivitySourceReader, ActivitySourceReader>();
 builder.Services.AddScoped<SynchronizeActivitiesService>();
+builder.Services.AddScoped<IRouteStore, RouteCreationRepository>();
+builder.Services.AddScoped<CreateRouteService>();
+builder.Services.AddScoped<RouteQueryService>();
+builder.Services.AddScoped<RouteStatusService>();
+builder.Services.AddScoped<CopyRouteVersionService>();
 builder.Services.AddHttpClient("HubSpotActivityProperties", (services, client) =>
 {
     client.BaseAddress = new Uri("https://api.hubapi.com/");

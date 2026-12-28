@@ -3,6 +3,7 @@ using Hub.Models.ActivityTypes;
 using Hub.Models.Activities;
 using Hub.Models.Coverages;
 using Hub.Models.Students;
+using Hub.Models.Routes;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hub.Repositories.Persistence;
@@ -19,9 +20,53 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<ActivityType> ActivityTypes => Set<ActivityType>();
     public DbSet<CatalogActivity> CatalogActivities => Set<CatalogActivity>();
     public DbSet<RemotePropertyReservation> RemotePropertyReservations => Set<RemotePropertyReservation>();
+    public DbSet<Route> Routes => Set<Route>();
+    public DbSet<RouteVersion> RouteVersions => Set<RouteVersion>();
+    public DbSet<RouteVersionActivity> RouteVersionActivities => Set<RouteVersionActivity>();
+    public DbSet<RouteVersionRequirement> RouteVersionRequirements => Set<RouteVersionRequirement>();
+    public DbSet<RouteNameReservation> RouteNameReservations => Set<RouteNameReservation>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var route = modelBuilder.Entity<Route>();
+        route.ToTable("ROUTE");
+        route.HasKey(x => x.Id);
+        route.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var routeVersion = modelBuilder.Entity<RouteVersion>();
+        routeVersion.ToTable("ROUTE_VERSION", table => table.HasCheckConstraint("CK_ROUTE_VERSION_Number", "[VersionNumber] > 0"));
+        routeVersion.HasKey(x => x.Id);
+        routeVersion.HasAlternateKey(x => new { x.RouteId, x.Id });
+        routeVersion.Property(x => x.Name).IsRequired();
+        routeVersion.Property(x => x.Version).IsRowVersion();
+        routeVersion.HasIndex(x => new { x.RouteId, x.VersionNumber }).IsUnique();
+        routeVersion.HasOne<Route>().WithMany().HasForeignKey(x => x.RouteId).OnDelete(DeleteBehavior.Restrict);
+        routeVersion.HasOne<RouteVersion>().WithMany().HasForeignKey(x => new { x.RouteId, x.BasedOnVersionId })
+            .HasPrincipalKey(x => new { x.RouteId, Id = (Guid?)x.Id }).OnDelete(DeleteBehavior.Restrict);
+        routeVersion.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var routeActivity = modelBuilder.Entity<RouteVersionActivity>();
+        routeActivity.ToTable("ROUTE_VERSION_ACTIVITY", table => table.HasCheckConstraint("CK_ROUTE_VERSION_ACTIVITY_Position", "[Position] > 0"));
+        routeActivity.HasKey(x => x.Id);
+        routeActivity.HasOne<RouteVersion>().WithMany().HasForeignKey(x => x.RouteVersionId).OnDelete(DeleteBehavior.Restrict);
+        routeActivity.HasOne<CatalogActivity>().WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
+        routeActivity.HasIndex(x => new { x.RouteVersionId, x.Position }).IsUnique();
+
+        var routeRequirement = modelBuilder.Entity<RouteVersionRequirement>();
+        routeRequirement.ToTable("ROUTE_VERSION_REQUIREMENT", table => table.HasCheckConstraint("CK_ROUTE_VERSION_REQUIREMENT_Position", "[Position] > 0"));
+        routeRequirement.HasKey(x => x.Id);
+        routeRequirement.HasOne<RouteVersion>().WithMany().HasForeignKey(x => x.RouteVersionId).OnDelete(DeleteBehavior.Restrict);
+        routeRequirement.HasOne<ActivityType>().WithMany().HasForeignKey(x => x.ActivityTypeId).OnDelete(DeleteBehavior.Restrict);
+        routeRequirement.HasIndex(x => new { x.RouteVersionId, x.Position }).IsUnique();
+
+        var routeName = modelBuilder.Entity<RouteNameReservation>();
+        routeName.ToTable("ROUTE_NAME_RESERVATION");
+        routeName.HasKey(x => x.Id);
+        routeName.Property(x => x.ComparisonKey).IsRequired();
+        routeName.Property(x => x.KeyHash).HasColumnType("binary(32)").IsRequired();
+        routeName.HasIndex(x => x.KeyHash);
+        routeName.HasOne<Route>().WithMany().HasForeignKey(x => x.RouteId).OnDelete(DeleteBehavior.Restrict);
+
         var activityType = modelBuilder.Entity<ActivityType>();
         activityType.ToTable("ACTIVITY_TYPE", table =>
             {
