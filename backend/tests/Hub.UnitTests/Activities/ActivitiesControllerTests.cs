@@ -48,8 +48,22 @@ public sealed class ActivitiesControllerTests
         context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"));
         controller.ControllerContext = new ControllerContext { HttpContext = context };
 
-        var request = new UpdateActivityConfigurationRequest("not-base64", [], [], null);
+        var request = new UpdateActivityConfigurationRequest("not-base64", null, null);
         Assert.IsType<BadRequestObjectResult>(await controller.UpdateConfiguration(Guid.NewGuid(), request, CancellationToken.None));
+        Assert.False(catalog.Updated);
+    }
+
+    [Fact]
+    public async Task RejectsModularCriterionWithoutModulesWithActionableError()
+    {
+        var catalog = new Catalog();
+        var controller = Create(catalog);
+        var context = new DefaultHttpContext();
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"));
+        controller.ControllerContext = new ControllerContext { HttpContext = context };
+        var request = new UpdateActivityConfigurationRequest(Convert.ToBase64String(new byte[8]), new ActivityTemplateView(1, [], [], []), new ActivityCriterion("modules", null));
+        var error = Assert.IsType<BadRequestObjectResult>(await controller.UpdateConfiguration(Guid.NewGuid(), request, CancellationToken.None));
+        Assert.Contains("modules_required", error.Value!.ToString());
         Assert.False(catalog.Updated);
     }
 
@@ -63,8 +77,11 @@ public sealed class ActivitiesControllerTests
         public Task<IReadOnlyList<ActivityListItem>> ListAsync(CancellationToken token) =>
             FailList ? throw new InvalidOperationException("secret") : Task.FromResult<IReadOnlyList<ActivityListItem>>([]);
         public Task<ActivityDetail?> FindAsync(Guid id, CancellationToken token) => Task.FromResult<ActivityDetail?>(null);
+        public Task<ActivityConfigurationWriteResult> UpdateTemplateAsync(Guid id, byte[] version, ActivityTemplateView template,
+            ActivityCriterion criterion, Guid actor, CancellationToken token)
+        { Updated = true; return Task.FromResult(ActivityConfigurationWriteResult.Saved); }
         public Task<ActivityConfigurationWriteResult> UpdateAsync(Guid id, byte[] version, string properties, string criteria,
-            string? company, Guid actor, CancellationToken token)
+            Guid actor, CancellationToken token)
         { Updated = true; return Task.FromResult(ActivityConfigurationWriteResult.Saved); }
     }
 
@@ -73,6 +90,8 @@ public sealed class ActivitiesControllerTests
         public Task<IReadOnlyList<ActivityType>> ListAsync(CancellationToken token) => Task.FromResult<IReadOnlyList<ActivityType>>([]);
         public Task<ActivityType?> FindByIdAsync(Guid id, CancellationToken token) => throw new NotSupportedException();
         public Task<ActivityTypeWriteResult> CreateAsync(ActivityType item, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType item, byte[] version, CancellationToken token) => throw new NotSupportedException();
     }
     private sealed class Source : IActivitySourceReader
@@ -82,6 +101,8 @@ public sealed class ActivitiesControllerTests
     private sealed class Store : IActivitySynchronizationStore
     {
         public Task<long> ReserveGenerationAsync(Guid id, CancellationToken token) => throw new NotSupportedException();
+        public Task<ActivitySynchronizationApplyResult> ApplyWithCriterionAsync(Guid id, long generation, string expectedCriteria,
+            IReadOnlyList<ActivitySourceOption> options, Guid actor, CancellationToken token) => throw new NotSupportedException();
         public Task<ActivitySynchronizationApplyResult> ApplyAsync(Guid id, long generation, IReadOnlyList<ActivitySourceOption> options, Guid actor, CancellationToken token) => throw new NotSupportedException();
     }
 }

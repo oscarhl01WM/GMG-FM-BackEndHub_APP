@@ -64,17 +64,24 @@ public sealed class ActivitiesController(IActivityCatalogRepository catalog, Syn
     {
         if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var actorId) || actorId == Guid.Empty)
             return Unauthorized();
-        if (request?.SpecialProperties is null || !ActivityCriteriaRules.IsValid(request.Criteria) || string.IsNullOrEmpty(request.Version))
-            return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." });
+        if (request is null || string.IsNullOrEmpty(request.Version) || request.ActivityTemplate is null ||
+            !ActivityCriteriaRules.IsValidForActivity(request.Criterion))
+            return BadRequest(new { code = "invalid_input", message = "Revisa el criterio y la configuración proporcionados." });
+        if (request.ActivityTemplate.Modules is null || request.ActivityTemplate.LocalFields is null || request.ActivityTemplate.SpecialProperties is null)
+            return BadRequest(new { code = "invalid_template", message = "Revisa la plantilla de la actividad." });
+        if (request.Criterion!.Kind == "modules" && request.ActivityTemplate.Modules.Count == 0)
+            return BadRequest(new { code = "modules_required", message = "Agrega al menos un módulo." });
+        if (request.ActivityTemplate.Modules.Any(module => module is null || string.IsNullOrWhiteSpace(module.Name) || !ActivityCriteriaRules.IsValidForModule(module.Criterion)))
+            return BadRequest(new { code = "invalid_module", message = "Cada módulo necesita nombre y criterio válido." });
+        if (request.ActivityTemplate.LocalFields.Any(field => field is null || string.IsNullOrWhiteSpace(field.Name) || field.PropertyType != "text"))
+            return BadRequest(new { code = "invalid_local_field", message = "Cada campo local necesita nombre y debe ser de texto." });
         byte[] version;
         try { version = Convert.FromBase64String(request.Version); }
         catch (FormatException) { return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." }); }
         if (version.Length != 8) return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." });
         try
         {
-            var json = JsonSerializer.Serialize(request.SpecialProperties, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            var criteria = JsonSerializer.Serialize(request.Criteria, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            var result = await catalog.UpdateAsync(id, version, json, criteria, request.CompanyInternalName, actorId, cancellationToken);
+            var result = await catalog.UpdateTemplateAsync(id, version, request.ActivityTemplate, request.Criterion!, actorId, cancellationToken);
             return result switch
             {
                 ActivityConfigurationWriteResult.Saved => NoContent(),
@@ -91,4 +98,4 @@ public sealed class ActivitiesController(IActivityCatalogRepository catalog, Syn
         new { code = "catalog_unavailable", message = "No fue posible consultar o actualizar el catálogo." });
 }
 
-public sealed record UpdateActivityConfigurationRequest(string? Version, IReadOnlyList<SpecialPropertyView>? SpecialProperties, IReadOnlyList<ActivityCriterion>? Criteria, string? CompanyInternalName);
+public sealed record UpdateActivityConfigurationRequest(string? Version, ActivityTemplateView? ActivityTemplate, ActivityCriterion? Criterion);

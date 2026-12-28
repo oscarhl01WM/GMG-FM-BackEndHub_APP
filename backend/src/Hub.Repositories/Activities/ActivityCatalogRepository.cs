@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Hub.Business.ActivityTypes;
 using Hub.Business.Activities;
 using Hub.Business.Identity;
@@ -11,14 +12,22 @@ namespace Hub.Repositories.Activities;
 /// <summary>Persiste el catálogo y coordina la aplicación de respuestas por tipo.</summary>
 public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : IActivityCatalogRepository, IActivitySynchronizationStore
 {
-    public async Task<IReadOnlyList<ActivityListItem>> ListAsync(CancellationToken cancellationToken) =>
-        await (from activity in db.CatalogActivities.AsNoTracking()
-               join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
-               orderby activity.Name
-               select new ActivityListItem(activity.Id, activity.TypeId, type.Name, activity.Name,
-                   activity.AvailableForSelection, activity.CreatedBy, activity.CreatedAt,
-                   activity.LastEditedBy, activity.LastEditedAt)).ToArrayAsync(cancellationToken);
-
+    public async Task<IReadOnlyList<ActivityListItem>> ListAsync(CancellationToken cancellationToken)
+    {
+        var rows = await (from activity in db.CatalogActivities.AsNoTracking()
+                          join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
+                          orderby activity.Name select new { Activity = activity, TypeName = type.Name }).ToListAsync(cancellationToken);
+        return rows.Select(row =>
+        {
+            var item = row.Activity;
+            var template = ActivityTemplateRules.Read(item.ActivityTemplate);
+            var criteria = ActivityTypeQueryService.ReadCriteria(item.Criteria);
+            var valid = ActivityTemplateRules.IsValid(template, criteria.FirstOrDefault(), item.SpecialProperties);
+            return new ActivityListItem(item.Id, item.TypeId, row.TypeName, item.Name, item.AvailableForSelection,
+                item.CreatedBy, item.CreatedAt, item.LastEditedBy, item.LastEditedAt)
+                { ConfigurationStatus = valid ? "ready" : "pending_configuration" };
+        }).ToArray();
+    }
 
     public async Task<ActivityDetail?> FindAsync(Guid id, CancellationToken cancellationToken)
     {
@@ -28,14 +37,32 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
                             select new { Activity = activity, TypeName = type.Name }).SingleOrDefaultAsync(cancellationToken);
         if (result is null) return null;
         var item = result.Activity;
-        return new(item.Id, item.TypeId, result.TypeName, item.Name, item.AvailableForSelection,
-            ActivityTypeQueryService.ReadSpecialProperties(item.SpecialProperties, true), ActivityTypeQueryService.ReadCriteria(item.Criteria),
-            item.CompanyInternalName, Convert.ToBase64String(item.Version), item.CreatedBy, item.CreatedAt,
-            item.LastEditedBy, item.LastEditedAt);
+        var template = ActivityTemplateRules.Read(item.ActivityTemplate);
+        var criteria = ActivityTypeQueryService.ReadCriteria(item.Criteria);
+        var valid = ActivityTemplateRules.IsValid(template, criteria.FirstOrDefault(), item.SpecialProperties);
+        return new ActivityDetail(item.Id, item.TypeId, result.TypeName, item.Name, item.AvailableForSelection,
+            ActivityTypeQueryService.ReadSpecialProperties(item.SpecialProperties, true), criteria,
+            Convert.ToBase64String(item.Version), item.CreatedBy, item.CreatedAt,
+            item.LastEditedBy, item.LastEditedAt) { ActivityTemplate = template, ConfigurationStatus = valid ? "ready" : "pending_configuration",
+                ConfigurationIssues = valid ? [] : ["Completa el criterio y los módulos requeridos."] };
+    }
+
+    public async Task<ActivityConfigurationWriteResult> UpdateTemplateAsync(Guid id, byte[] expectedVersion,
+        ActivityTemplateView template, ActivityCriterion criterion, Guid actorId, CancellationToken cancellationToken)
+    {
+        var activity = await db.CatalogActivities.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (activity is null) return ActivityConfigurationWriteResult.NotFound;
+        if (!activity.Version.SequenceEqual(expectedVersion)) return ActivityConfigurationWriteResult.Conflict;
+        if (!ActivityTemplateRules.IsValid(template, criterion, activity.SpecialProperties)) return ActivityConfigurationWriteResult.Invalid;
+        db.Entry(activity).Property(item => item.Version).OriginalValue = expectedVersion;
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        activity.UpdateActivityConfiguration(JsonSerializer.Serialize(template, options), JsonSerializer.Serialize(new[] { criterion }, options), actorId, clock.UtcNow);
+        try { await db.SaveChangesAsync(cancellationToken); return ActivityConfigurationWriteResult.Saved; }
+        catch (DbUpdateConcurrencyException) { db.ChangeTracker.Clear(); return ActivityConfigurationWriteResult.Conflict; }
     }
 
     public async Task<ActivityConfigurationWriteResult> UpdateAsync(Guid id, byte[] expectedVersion,
-        string specialProperties, string criteria, string? companyInternalName, Guid actorId, CancellationToken cancellationToken)
+        string specialProperties, string criteria, Guid actorId, CancellationToken cancellationToken)
     {
         var activity = await db.CatalogActivities.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (activity is null) return ActivityConfigurationWriteResult.NotFound;
@@ -45,7 +72,7 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
         try { _ = ActivityTypeQueryService.ReadCriteria(criteria); }
         catch (InvalidOperationException) { return ActivityConfigurationWriteResult.Invalid; }
         db.Entry(activity).Property(item => item.Version).OriginalValue = expectedVersion;
-        activity.UpdateConfiguration(specialProperties, criteria, companyInternalName, actorId, clock.UtcNow);
+        activity.UpdateConfiguration(specialProperties, criteria, actorId, clock.UtcNow);
         try
         {
             await db.SaveChangesAsync(cancellationToken);
@@ -81,7 +108,15 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
         }
     }
 
-    public async Task<ActivitySynchronizationApplyResult> ApplyAsync(Guid typeId, long generation,
+    public Task<ActivitySynchronizationApplyResult> ApplyAsync(Guid typeId, long generation,
+        IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken cancellationToken) =>
+        ApplyCoreAsync(typeId, generation, null, options, actorId, cancellationToken);
+
+    public Task<ActivitySynchronizationApplyResult> ApplyWithCriterionAsync(Guid typeId, long generation, string expectedCriteria,
+        IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken cancellationToken) =>
+        ApplyCoreAsync(typeId, generation, expectedCriteria, options, actorId, cancellationToken);
+
+    private async Task<ActivitySynchronizationApplyResult> ApplyCoreAsync(Guid typeId, long generation, string? expectedCriteria,
         IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -90,6 +125,8 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
             .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
         if (type is null || type.ActivitySyncGeneration != generation)
             return ActivitySynchronizationApplyResult.Obsolete;
+        if (expectedCriteria is not null && !string.Equals(type.DefaultCriteria, expectedCriteria, StringComparison.Ordinal))
+            return ActivitySynchronizationApplyResult.TypeChanged;
 
         var activities = await db.CatalogActivities.Where(item => item.TypeId == typeId).ToListAsync(cancellationToken);
         var hashes = activities.ToDictionary(item => Convert.ToHexString(item.SourceValueHash), item => item.SourceValue, StringComparer.Ordinal);
@@ -117,7 +154,7 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
             else
                 db.CatalogActivities.Add(new CatalogActivity(item.Id, typeId, item.SourceValue, item.Name,
                     item.AvailableForSelection, type.SpecialProperties, type.DefaultCriteria,
-                    type.DefaultCompanyInternalName, actorId, now));
+                    actorId, now));
         }
         var changed = reconciled.Created > 0 || reconciled.Updated > 0;
 

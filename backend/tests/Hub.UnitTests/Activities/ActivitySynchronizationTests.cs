@@ -43,6 +43,33 @@ public sealed class ActivitySynchronizationTests
     }
 
     [Fact]
+    public async Task CriterionChangeDuringSynchronizationIsReportedAsConflict()
+    {
+        var store = new Store { ApplyResult = ActivitySynchronizationApplyResult.TypeChanged };
+        var source = new Source { Result = new(ActivitySourceReadStatus.Available, []) };
+        var result = await new SynchronizeActivitiesService(new Types([CreateType()]), source, store)
+            .SynchronizeAsync(Actor, CancellationToken.None);
+        Assert.Equal("type_changed", Assert.Single(result.Errors).Code);
+        Assert.Equal(0, result.UpdatedTypes);
+        Assert.Contains("attendance", store.ExpectedCriteria);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ModularCriterionAndPlaceholderAreForwardedWithoutChangingSynchronization(bool placeholder)
+    {
+        var type = CreateType();
+        type.UpdateDefaults("""[{"kind":"modules","minimum":null}]""");
+        type.UpdatePlaceholder(placeholder);
+        var source = new Source { Result = new(ActivitySourceReadStatus.Available, []) };
+        var store = new Store();
+        var result = await new SynchronizeActivitiesService(new Types([type]), source, store).SynchronizeAsync(Actor, CancellationToken.None);
+        Assert.Equal("completed", result.Status);
+        Assert.Contains("modules", store.ExpectedCriteria);
+    }
+
+    [Fact]
     public async Task FailedSourceDoesNotApplyOrTreatFailureAsEmpty()
     {
         var source = new Source { Result = new(ActivitySourceReadStatus.Unavailable, null) };
@@ -139,6 +166,7 @@ public sealed class ActivitySynchronizationTests
     {
         var secondId = Guid.Parse("20000000-0000-0000-0000-000000000003");
         var second = new ActivityType(secondId, "Talleres", "workshops", "select");
+        second.UpdateDefaults("""[{"kind":"attendance","minimum":null}]""");
         var source = new PerTypeSource();
         var store = new Store();
         var service = new SynchronizeActivitiesService(new Types([CreateType(), second]), source, store);
@@ -206,6 +234,9 @@ public sealed class ActivitySynchronizationTests
         public Task<long> ReserveGenerationAsync(Guid typeId, CancellationToken token) =>
             Task.FromResult(Interlocked.Increment(ref generation));
 
+        public Task<ActivitySynchronizationApplyResult> ApplyWithCriterionAsync(Guid typeId, long generation, string expectedCriteria,
+            IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken token) => ApplyAsync(typeId, generation, options, actorId, token);
+
         public Task<ActivitySynchronizationApplyResult> ApplyAsync(Guid typeId, long value,
             IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken token)
         {
@@ -215,13 +246,33 @@ public sealed class ActivitySynchronizationTests
         }
     }
 
-    private static ActivityType CreateType() => new(TypeId, "Cursos", "courses", "select");
+    private static ActivityType CreateType()
+    {
+        var type = new ActivityType(TypeId, "Cursos", "courses", "select");
+        type.UpdateDefaults("""[{"kind":"attendance","minimum":null}]""");
+        return type;
+    }
+
+    [Fact]
+    public async Task TypeWithoutCriterionIsSkipped()
+    {
+        var source = new Source();
+        var store = new Store();
+        var result = await new SynchronizeActivitiesService(new Types([new ActivityType(TypeId, "Cursos", "courses", "select")]), source, store)
+            .SynchronizeAsync(Actor, CancellationToken.None);
+        Assert.Equal("empty", result.Status);
+        Assert.Equal(1, result.SkippedTypes);
+        Assert.Equal("missing_default_criterion", Assert.Single(result.Skipped).Code);
+        Assert.Equal(0, source.Calls);
+    }
 
     private sealed class Types(IReadOnlyList<ActivityType> values) : IActivityTypeRepository
     {
         public Task<IReadOnlyList<ActivityType>> ListAsync(CancellationToken token) => Task.FromResult(values);
         public Task<ActivityType?> FindByIdAsync(Guid id, CancellationToken token) => throw new NotSupportedException();
         public Task<ActivityTypeWriteResult> CreateAsync(ActivityType item, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType item, byte[] version, CancellationToken token) => throw new NotSupportedException();
     }
 
@@ -242,6 +293,7 @@ public sealed class ActivitySynchronizationTests
     private sealed class Store : IActivitySynchronizationStore
     {
         public int Applied { get; private set; }
+        public string ExpectedCriteria { get; private set; } = "";
         public Guid TypeId { get; private set; }
         public long Generation { get; private set; }
         public Guid Actor { get; private set; }
@@ -249,6 +301,13 @@ public sealed class ActivitySynchronizationTests
         public ActivitySynchronizationApplyResult ApplyResult { get; init; } = ActivitySynchronizationApplyResult.Updated;
 
         public Task<long> ReserveGenerationAsync(Guid typeId, CancellationToken token) => Task.FromResult(7L);
+
+        public Task<ActivitySynchronizationApplyResult> ApplyWithCriterionAsync(Guid typeId, long generation, string expectedCriteria,
+            IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken token)
+        {
+            ExpectedCriteria = expectedCriteria;
+            return ApplyAsync(typeId, generation, options, actorId, token);
+        }
 
         public Task<ActivitySynchronizationApplyResult> ApplyAsync(Guid typeId, long generation,
             IReadOnlyList<ActivitySourceOption> options, Guid actorId, CancellationToken token)

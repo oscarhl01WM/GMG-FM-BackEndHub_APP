@@ -8,9 +8,14 @@ public sealed record ActivityTypeSummary(Guid Id, string Name, string InternalNa
 public sealed record ActivityOptionView(string Value, string Label, bool Hidden);
 public sealed record SpecialPropertyView(Guid Id, string Name, string PropertyType, bool IsLocal,
     bool IsRequiredForCompletion, string? InternalName, IReadOnlyList<ActivityOptionView>? Options);
+public sealed record ActivityTypeTemplateView(int SchemaVersion, IReadOnlyList<SpecialPropertyView> SpecialProperties);
 public sealed record ActivityTypeDetail(Guid Id, string Name, string InternalName, string PropertyType,
     IReadOnlyList<SpecialPropertyView> SpecialProperties, IReadOnlyList<ActivityCriterion> DefaultCriteria,
-    string? DefaultCompanyInternalName, string Version);
+    string Version, bool IsPlaceholder = false)
+{
+    public ActivityCriterion? DefaultCriterion => DefaultCriteria.FirstOrDefault();
+    public ActivityTypeTemplateView TypeTemplate => new(1, SpecialProperties);
+}
 
 /// <summary>Proyecta los tipos persistidos a contratos de consulta sin exponer entidades internas.</summary>
 public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
@@ -26,7 +31,7 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
         var item = await repository.FindByIdAsync(id, cancellationToken);
         return item is null ? null : new(item.Id, item.Name, item.InternalName, item.PropertyType,
             ReadSpecialProperties(item.SpecialProperties), ReadCriteria(item.DefaultCriteria),
-            item.DefaultCompanyInternalName, Convert.ToBase64String(item.Version));
+            Convert.ToBase64String(item.Version), item.IsPlaceholder);
     }
 
     public static IReadOnlyList<ActivityCriterion> ReadCriteria(string json)

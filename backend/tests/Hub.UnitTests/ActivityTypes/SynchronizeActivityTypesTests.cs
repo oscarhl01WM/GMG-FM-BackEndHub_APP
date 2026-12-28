@@ -222,6 +222,8 @@ public sealed class SynchronizeActivityTypesTests
         public Task<ActivityType?> FindByIdAsync(Guid id, CancellationToken cancellationToken) =>
             Task.FromResult(Item?.Id == id ? Copy(Item) : null);
         public Task<ActivityTypeWriteResult> CreateAsync(ActivityType activityType, IReadOnlyList<string> remotePropertyInternalNames, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType activityType, byte[] expectedVersion, CancellationToken cancellationToken)
         {
             UpdateCalls++;

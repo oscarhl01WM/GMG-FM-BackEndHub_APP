@@ -1,4 +1,6 @@
 using Hub.Models.ActivityTypes;
+using Hub.Business.Activities;
+using System.Text.Json;
 
 namespace Hub.Business.ActivityTypes;
 
@@ -32,8 +34,12 @@ public sealed class CreateActivityTypeService(IActivityTypePropertyReader reader
     public async Task<ActivityTypeCreateResult> CreateAsync(CreateActivityTypeRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.SpecialProperties is null) return new(ActivityTypeCreateStatus.InvalidInput);
-        foreach (var special in request.SpecialProperties)
+        var properties = request.TypeTemplate?.SpecialProperties ?? request.SpecialProperties;
+        if (properties is null || request.TypeTemplate is { SchemaVersion: not 1 } ||
+            request.TypeTemplate is { SpecialProperties: null } ||
+            (request.DefaultCriterion is not null && !ActivityCriteriaRules.IsValidForActivity(request.DefaultCriterion)))
+            return new(ActivityTypeCreateStatus.InvalidInput);
+        foreach (var special in properties)
         {
             if (special is null || special.IsLocal is null || special.IsRequiredForCompletion is null ||
                 (special.IsLocal == true && (string.IsNullOrWhiteSpace(special.Name) || special.PropertyType is not ("text" or "textarea"))) ||
@@ -47,7 +53,7 @@ public sealed class CreateActivityTypeService(IActivityTypePropertyReader reader
         var specialProperties = new List<SpecialProperty>();
         var reservations = new List<string>();
         var reservedKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var special in request.SpecialProperties)
+        foreach (var special in properties)
         {
             var required = special.IsRequiredForCompletion!.Value;
             if (special.IsLocal == true)
@@ -71,6 +77,8 @@ public sealed class CreateActivityTypeService(IActivityTypePropertyReader reader
 
         var property = lookup.Property!;
         var item = new ActivityType(Guid.NewGuid(), property.Name, property.InternalName, property.PropertyType, specialProperties);
+        item.UpdateDefaults(JsonSerializer.Serialize(request.DefaultCriterion is null ? Array.Empty<ActivityCriterion>() : [request.DefaultCriterion], new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        item.UpdatePlaceholder(request.IsPlaceholder);
         var saved = await repository.CreateAsync(item, reservations, cancellationToken);
         return saved switch
         {
@@ -78,6 +86,73 @@ public sealed class CreateActivityTypeService(IActivityTypePropertyReader reader
             ActivityTypeWriteResult.DuplicateType => new(ActivityTypeCreateStatus.DuplicateType),
             ActivityTypeWriteResult.DuplicateRemoteProperty => new(ActivityTypeCreateStatus.DuplicateRemoteProperty),
             _ => new(ActivityTypeCreateStatus.Conflict)
+        };
+    }
+
+    /// <summary>Valida la configuración y coordina sus reservas con la versión vigente.</summary>
+    public async Task<ActivityTypeCreateStatus> UpdateConfigurationAsync(Guid id, byte[] version,
+        TypeTemplateRequest? template, ActivityCriterion? criterion, bool isPlaceholder, CancellationToken cancellationToken)
+    {
+        if (template is not { SchemaVersion: 1, SpecialProperties: not null } ||
+            (criterion is not null && !ActivityCriteriaRules.IsValidForActivity(criterion))) return ActivityTypeCreateStatus.InvalidInput;
+        var type = await repository.FindByIdAsync(id, cancellationToken);
+        if (type is null) return ActivityTypeCreateStatus.NotFound;
+        if (!type.Version.SequenceEqual(version)) return ActivityTypeCreateStatus.Conflict;
+        var old = ActivityTypeQueryService.ReadSpecialProperties(type.SpecialProperties).ToDictionary(item => item.Id);
+        var properties = new List<SpecialProperty>();
+        var reservations = new List<string>();
+        var seenIds = new HashSet<Guid>();
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var input in template.SpecialProperties)
+        {
+            if (input is null || input.IsLocal is null || input.IsRequiredForCompletion is null)
+                return ActivityTypeCreateStatus.InvalidInput;
+            var propertyId = input.Id ?? Guid.NewGuid();
+            if (propertyId == Guid.Empty || !seenIds.Add(propertyId)) return ActivityTypeCreateStatus.InvalidInput;
+            if (input.Id is not null && (!old.TryGetValue(propertyId, out var existing) || existing.IsLocal != input.IsLocal))
+                return ActivityTypeCreateStatus.InvalidInput;
+            if (input.IsLocal.Value)
+            {
+                if (string.IsNullOrWhiteSpace(input.Name) || input.PropertyType is not ("text" or "textarea")) return ActivityTypeCreateStatus.InvalidInput;
+                properties.Add(new(propertyId, input.Name.Trim(), input.PropertyType, true, input.IsRequiredForCompletion.Value, null, null));
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(input.InternalName)) return ActivityTypeCreateStatus.InvalidInput;
+            if (input.Id is not null && !string.Equals(old[propertyId].InternalName, input.InternalName, StringComparison.OrdinalIgnoreCase))
+                return ActivityTypeCreateStatus.InvalidInput;
+            var remote = await FindPropertyAsync(input.InternalName, cancellationToken);
+            if (remote.Status != PropertyLookupStatus.Found) return MapLookupFailure(remote.Status);
+            var metadata = remote.Property!;
+            if (metadata.PropertyType is "select" or "multiSelect" && metadata.Options is null) return ActivityTypeCreateStatus.InvalidResponse;
+            if (!seenNames.Add(ActivityType.NormalizeName(metadata.InternalName))) return ActivityTypeCreateStatus.DuplicateRemoteProperty;
+            reservations.Add(metadata.InternalName);
+            IReadOnlyList<ActivityOption>? options = metadata.Options;
+            if (input.Id is not null)
+            {
+                var previous = old[propertyId];
+                if (previous.PropertyType != metadata.PropertyType) return ActivityTypeCreateStatus.Unsupported;
+                if (metadata.PropertyType is "select" or "multiSelect")
+                {
+                    try
+                    {
+                        options = ReconcileOptions.Apply((previous.Options ?? []).Select(item => new ActivityOption(item.Value, item.Label, item.Hidden)).ToArray(),
+                            metadata.Options!.Select(item => new RemoteActivityOption(item.Value, item.Label, item.Hidden)).ToArray(), true);
+                    }
+                    catch (ArgumentException) { return ActivityTypeCreateStatus.InvalidResponse; }
+                }
+            }
+            properties.Add(new(propertyId, metadata.Name, metadata.PropertyType, false, input.IsRequiredForCompletion.Value, metadata.InternalName, options));
+        }
+        type.UpdateSpecialProperties(JsonSerializer.Serialize(properties));
+        type.UpdateDefaults(JsonSerializer.Serialize(criterion is null ? Array.Empty<ActivityCriterion>() : [criterion], new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        type.UpdatePlaceholder(isPlaceholder);
+        var saved = await repository.UpdateConfigurationAsync(type, version, reservations, cancellationToken);
+        return saved switch
+        {
+            ActivityTypeWriteResult.Saved => ActivityTypeCreateStatus.Created,
+            ActivityTypeWriteResult.DuplicateRemoteProperty => ActivityTypeCreateStatus.DuplicateRemoteProperty,
+            ActivityTypeWriteResult.DuplicateType => ActivityTypeCreateStatus.DuplicateType,
+            _ => ActivityTypeCreateStatus.Conflict
         };
     }
 

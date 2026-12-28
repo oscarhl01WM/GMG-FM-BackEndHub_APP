@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Hub.Models.ActivityTypes;
 
@@ -36,9 +38,23 @@ public sealed class ActivityType
     public string PropertyType { get; private set; } = null!;
     public string NormalizedName { get; private set; } = null!;
     public string NormalizedInternalName { get; private set; } = null!;
-    public string SpecialProperties { get; private set; } = "[]";
+    public string TypeTemplate { get; private set; } = "{\"schemaVersion\":1,\"specialProperties\":[]}";
+    public bool IsPlaceholder { get; private set; }
+    [NotMapped]
+    public string SpecialProperties
+    {
+        get => JsonNode.Parse(TypeTemplate)?["specialProperties"]?.ToJsonString() ?? throw new InvalidOperationException("La plantilla no es válida.");
+        private set
+        {
+            var template = JsonNode.Parse(TypeTemplate) as JsonObject ?? throw new InvalidOperationException("La plantilla no es válida.");
+            template["specialProperties"] = JsonNode.Parse(value);
+            TypeTemplate = template.ToJsonString();
+        }
+    }
+
+    /// <summary>Actualiza la indicación de uso futuro en rutas.</summary>
+    public void UpdatePlaceholder(bool value) => IsPlaceholder = value;
     public string DefaultCriteria { get; private set; } = "[]";
-    public string? DefaultCompanyInternalName { get; private set; }
     public long ActivitySyncGeneration { get; private set; }
     public byte[] Version { get; private set; } = [];
 
@@ -59,14 +75,13 @@ public sealed class ActivityType
     }
 
 
-    /// <summary>Conserva los criterios y la propiedad de Compañía para actividades nuevas.</summary>
-    public void UpdateDefaults(string criteria, string? companyInternalName)
+    /// <summary>Conserva el criterio para actividades nuevas.</summary>
+    public void UpdateDefaults(string criteria)
     {
         using var document = JsonDocument.Parse(criteria);
         if (document.RootElement.ValueKind != JsonValueKind.Array)
             throw new ArgumentException("Los criterios deben ser una lista JSON.", nameof(criteria));
         DefaultCriteria = criteria;
-        DefaultCompanyInternalName = companyInternalName;
     }
 
     /// <summary>Solo los tipos acordados pueden configurar un tipo de actividad.</summary>

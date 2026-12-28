@@ -22,10 +22,11 @@ public sealed class ActivityConfigurationRulesTests
     }
 
     [Fact]
-    public void AllowsAddingLocalSelectionAndKeepsItsOptions()
+    public void RejectsNewLocalSelectionButPreservesExistingSelection()
     {
         const string local = """[{"id":"20000000-0000-0000-0000-000000000002","name":"Modalidad","propertyType":"select","isLocal":true,"isRequiredForCompletion":false,"internalName":null,"options":[{"value":"a","label":"A","hidden":false}]}]""";
-        Assert.True(ActivityConfigurationRules.IsValid("[]", local));
+        Assert.False(ActivityConfigurationRules.IsValid("[]", local));
+        Assert.True(ActivityConfigurationRules.IsValid(local, local));
     }
 
     [Fact]

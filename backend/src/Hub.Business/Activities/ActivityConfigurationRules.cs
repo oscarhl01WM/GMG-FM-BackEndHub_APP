@@ -21,8 +21,9 @@ public static class ActivityConfigurationRules
                     item.InternalName != next.InternalName || !OptionsEqual(item.Options, next.Options))
                     return false;
             }
+            var oldLocalIds = previous.Where(item => item.IsLocal).Select(item => item.Id).ToHashSet();
             foreach (var item in proposed.Where(item => item.IsLocal))
-                if (item.InternalName is not null) return false;
+                if (item.InternalName is not null || (!oldLocalIds.Contains(item.Id) && item.PropertyType != "text")) return false;
             return true;
         }
         catch (InvalidOperationException) { return false; }

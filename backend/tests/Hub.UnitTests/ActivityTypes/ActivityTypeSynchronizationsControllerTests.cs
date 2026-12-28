@@ -41,6 +41,8 @@ public sealed class ActivityTypeSynchronizationsControllerTests
         public Task<IReadOnlyList<ActivityType>> ListAsync(CancellationToken cancellationToken) => Task.FromResult<IReadOnlyList<ActivityType>>(item is null ? [] : [item]);
         public Task<ActivityType?> FindByIdAsync(Guid id, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<ActivityTypeWriteResult> CreateAsync(ActivityType activityType, IReadOnlyList<string> remotePropertyInternalNames, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType activityType, byte[] expectedVersion, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }
