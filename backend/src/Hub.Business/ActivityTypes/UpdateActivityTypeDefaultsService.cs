@@ -9,13 +9,13 @@ public enum ActivityTypeDefaultsResult { Saved, NotFound, Invalid, Conflict }
 public sealed class UpdateActivityTypeDefaultsService(IActivityTypeRepository repository)
 {
     public async Task<ActivityTypeDefaultsResult> UpdateAsync(Guid id, byte[] expectedVersion,
-        IReadOnlyList<ActivityCriterion>? criteria, string? companyInternalName, CancellationToken cancellationToken)
+        IReadOnlyList<ActivityCriterion>? criteria, CancellationToken cancellationToken)
     {
         if (!ActivityCriteriaRules.IsValid(criteria)) return ActivityTypeDefaultsResult.Invalid;
         var type = await repository.FindByIdAsync(id, cancellationToken);
         if (type is null) return ActivityTypeDefaultsResult.NotFound;
         if (!type.Version.SequenceEqual(expectedVersion)) return ActivityTypeDefaultsResult.Conflict;
-        type.UpdateDefaults(JsonSerializer.Serialize(criteria, new JsonSerializerOptions(JsonSerializerDefaults.Web)), companyInternalName);
+        type.UpdateDefaults(JsonSerializer.Serialize(criteria, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         var result = await repository.UpdateAsync(type, expectedVersion, cancellationToken);
         return result == ActivityTypeWriteResult.Saved ? ActivityTypeDefaultsResult.Saved : ActivityTypeDefaultsResult.Conflict;
     }

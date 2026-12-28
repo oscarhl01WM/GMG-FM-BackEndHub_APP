@@ -73,6 +73,37 @@ public sealed class ActivityTypeRepository(HubDbContext db) : IActivityTypeRepos
         finally { entry.State = EntityState.Detached; }
     }
 
+    /// <summary>Actualiza la plantilla y sus reservas en una única transacción.</summary>
+    public async Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType activityType, byte[] expectedVersion,
+        IReadOnlyList<string> remoteNames, CancellationToken cancellationToken)
+    {
+        var desired = remoteNames.Select(name => new RemotePropertyReservation(activityType.Id, name)).ToArray();
+        var keys = desired.Select(item => item.NormalizedInternalName).ToArray();
+        if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) return ActivityTypeWriteResult.DuplicateRemoteProperty;
+        EnsureReservationsMatchConfiguration(activityType.SpecialProperties, keys);
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        var old = await db.RemotePropertyReservations.Where(item => item.ActivityTypeId == activityType.Id).ToListAsync(cancellationToken);
+        var oldKeys = old.Select(item => item.NormalizedInternalName).ToHashSet(StringComparer.Ordinal);
+        if (await db.RemotePropertyReservations.AnyAsync(item => item.ActivityTypeId != activityType.Id && keys.Contains(item.NormalizedInternalName), cancellationToken))
+            return ActivityTypeWriteResult.DuplicateRemoteProperty;
+        db.RemotePropertyReservations.RemoveRange(old.Where(item => !keys.Contains(item.NormalizedInternalName)));
+        db.RemotePropertyReservations.AddRange(desired.Where(item => !oldKeys.Contains(item.NormalizedInternalName)));
+        var entry = db.ActivityTypes.Attach(activityType);
+        entry.State = EntityState.Modified;
+        entry.Property(item => item.Version).OriginalValue = expectedVersion;
+        entry.Property(item => item.Version).IsModified = false;
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+            return ActivityTypeWriteResult.Saved;
+        }
+        catch (DbUpdateConcurrencyException) { await tx.RollbackAsync(cancellationToken); return ActivityTypeWriteResult.VersionConflict; }
+        catch (DbUpdateException error) when (UniqueConflict(error) is { } conflict)
+        { await tx.RollbackAsync(cancellationToken); return conflict; }
+        finally { db.ChangeTracker.Clear(); }
+    }
+
     private static ActivityTypeWriteResult? UniqueConflict(DbUpdateException error)
     {
         if (error.InnerException is not SqlException { Number: 2601 or 2627 } sql) return null;

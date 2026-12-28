@@ -137,6 +137,8 @@ public sealed class RemoteSpecialPropertyTests
             Reservations = remotePropertyInternalNames;
             return Task.FromResult(ActivityTypeWriteResult.Saved);
         }
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType activityType, byte[] expectedVersion, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

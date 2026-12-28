@@ -26,6 +26,19 @@ public sealed class ActivityTypePersistenceModelTests
     }
 
     [Fact]
+    public void TypeTemplateIsStoredAndPlaceholderDefaultsToFalse()
+    {
+        using var db = CreateContext();
+        var entity = db.GetService<IDesignTimeModel>().Model.FindEntityType(typeof(ActivityType))!;
+        Assert.NotNull(entity.FindProperty(nameof(ActivityType.TypeTemplate)));
+        Assert.NotNull(entity.FindProperty(nameof(ActivityType.IsPlaceholder)));
+        Assert.Null(entity.FindProperty("DefaultCompanyInternalName"));
+        var type = new ActivityType(Guid.NewGuid(), "Curso", "curso", "select");
+        Assert.False(type.IsPlaceholder);
+        Assert.Contains("specialProperties", type.TypeTemplate);
+    }
+
+    [Fact]
     public void ReservationUsesGlobalUniqueKeyAndReferencesActivityType()
     {
         using var db = CreateContext();

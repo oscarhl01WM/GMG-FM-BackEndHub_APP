@@ -1,4 +1,5 @@
 using Hub.Business.ActivityTypes;
+using Hub.Business.Activities;
 using Hub.Models.ActivityTypes;
 using System.Text.Json;
 using Xunit;
@@ -170,6 +171,65 @@ public sealed class CreateActivityTypeTests
         Assert.Null(repo.Saved);
     }
 
+    [Fact]
+    public async Task CreationPersistsCriterionAndPlaceholder()
+    {
+        var repository = new FakeRepository();
+        var service = new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found, new("main", "Principal", "text", null))), repository);
+        var result = await service.CreateAsync(new CreateActivityTypeRequest {
+            InternalName = "main", DefaultCriterion = new("minimumGrade", 70), IsPlaceholder = true,
+            TypeTemplate = new TypeTemplateRequest { SpecialProperties = [] }
+        }, CancellationToken.None);
+        Assert.Equal(ActivityTypeCreateStatus.Created, result.Status);
+        Assert.True(result.ActivityType!.IsPlaceholder);
+        Assert.Equal("minimumGrade", Assert.Single(ActivityTypeQueryService.ReadCriteria(result.ActivityType.DefaultCriteria)).Kind);
+        Assert.Equal(1, JsonDocument.Parse(result.ActivityType.TypeTemplate).RootElement.GetProperty("schemaVersion").GetInt32());
+    }
+
+    [Fact]
+    public async Task EditingRejectsOriginChangeAndDoesNotSave()
+    {
+        var id = Guid.NewGuid();
+        var propertyId = Guid.NewGuid();
+        var type = new ActivityType(id, "Principal", "main", "text", [new(propertyId, "Local", "text", true, false, null, null)]);
+        var repository = new FakeRepository { Item = type };
+        var result = await new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found, new("main", "Principal", "text", null))), repository).UpdateConfigurationAsync(id, [],
+            new TypeTemplateRequest { SpecialProperties = [new CreateSpecialPropertyRequest { Id = propertyId, IsLocal = false,
+                IsRequiredForCompletion = false, InternalName = "remote" }] }, null, false, CancellationToken.None);
+        Assert.Equal(ActivityTypeCreateStatus.InvalidInput, result);
+        Assert.False(repository.Updated);
+    }
+
+    [Fact]
+    public async Task EditingPreservesPropertyIdentityAndStoresPlaceholder()
+    {
+        var propertyId = Guid.NewGuid();
+        var type = new ActivityType(Guid.NewGuid(), "Principal", "main", "text", [new(propertyId, "Local", "text", true, false, null, null)]);
+        var repository = new FakeRepository { Item = type };
+        var result = await new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found, new("main", "Principal", "text", null))), repository).UpdateConfigurationAsync(type.Id, [],
+            new TypeTemplateRequest { SpecialProperties = [new CreateSpecialPropertyRequest { Id = propertyId, IsLocal = true,
+                IsRequiredForCompletion = true, Name = "Nueva", PropertyType = "text" }] },
+            new ActivityCriterion("attendance", null), true, CancellationToken.None);
+        Assert.Equal(ActivityTypeCreateStatus.Created, result);
+        Assert.True(repository.Updated);
+        Assert.True(type.IsPlaceholder);
+        var property = Assert.Single(ActivityTypeQueryService.ReadSpecialProperties(type.SpecialProperties));
+        Assert.Equal(propertyId, property.Id);
+        Assert.Equal("Nueva", property.Name);
+        Assert.True(property.IsRequiredForCompletion);
+    }
+
+    [Fact]
+    public async Task EditingRejectsStaleVersion()
+    {
+        var type = new ActivityType(Guid.NewGuid(), "Principal", "main", "text");
+        var repository = new FakeRepository { Item = type };
+        var result = await new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found, new("main", "Principal", "text", null))), repository).UpdateConfigurationAsync(type.Id, [1],
+            new TypeTemplateRequest { SpecialProperties = [] }, null, false, CancellationToken.None);
+        Assert.Equal(ActivityTypeCreateStatus.Conflict, result);
+        Assert.False(repository.Updated);
+    }
+
     private sealed class FakeReader(PropertyLookupResult result) : IActivityTypePropertyReader
     {
         public int Calls { get; private set; }
@@ -184,14 +244,19 @@ public sealed class CreateActivityTypeTests
     {
         public ActivityTypeWriteResult WriteResult { get; init; } = ActivityTypeWriteResult.Saved;
         public ActivityType? Saved { get; private set; }
+        public ActivityType? Item { get; init; }
+        public bool Updated { get; private set; }
         public IReadOnlyList<string>? Reservations { get; private set; }
         public Task<IReadOnlyList<ActivityType>> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task<ActivityType?> FindByIdAsync(Guid id, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<ActivityType?> FindByIdAsync(Guid id, CancellationToken cancellationToken) => Task.FromResult(Item);
         public Task<ActivityTypeWriteResult> CreateAsync(ActivityType activityType, IReadOnlyList<string> remotePropertyInternalNames, CancellationToken cancellationToken)
         {
             if (WriteResult == ActivityTypeWriteResult.Saved) { Saved = activityType; Reservations = remotePropertyInternalNames; }
             return Task.FromResult(WriteResult);
         }
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token)
+        { Updated = true; return Task.FromResult(WriteResult); }
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType activityType, byte[] expectedVersion, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

@@ -13,13 +13,14 @@ public sealed class CatalogActivityTests
     public void CreationCopiesTypeConfigurationAndOrigin()
     {
         var activity = new CatalogActivity(Guid.NewGuid(), TypeId, "curso", "Curso", true,
-            """[{"name":"Campo"}]""", """[{"kind":"grade"}]""", "company_id", ActorId, Now);
+            """[{"name":"Campo"}]""", """[{"kind":"grade"}]""", ActorId, Now);
 
         Assert.Equal("Curso", activity.Name);
         Assert.Equal("curso", activity.SourceValue);
         Assert.Contains("Campo", activity.SpecialProperties);
+        Assert.Contains("specialProperties", activity.ActivityTemplate);
+        Assert.Contains("modules", activity.ActivityTemplate);
         Assert.Contains("grade", activity.Criteria);
-        Assert.Equal("company_id", activity.CompanyInternalName);
         Assert.Equal(ActorId, activity.CreatedBy);
         Assert.Null(activity.LastEditedAt);
     }
@@ -28,14 +29,13 @@ public sealed class CatalogActivityTests
     public void SynchronizationDoesNotOverwriteLocallyEditedConfiguration()
     {
         var activity = new CatalogActivity(Guid.NewGuid(), TypeId, "curso", "Antes", true,
-            """[{"name":"Inicial"}]""", "[]", null, ActorId, Now);
-        activity.UpdateConfiguration("""[{"name":"Modificado"}]""", "[]", "empresa", ActorId, Now.AddHours(1));
+            """[{"name":"Inicial"}]""", "[]", ActorId, Now);
+        activity.UpdateConfiguration("""[{"name":"Modificado"}]""", "[]", ActorId, Now.AddHours(1));
         activity.ApplySource("Después", false, ActorId, Now.AddHours(2));
 
         Assert.Equal("Después", activity.Name);
         Assert.False(activity.AvailableForSelection);
         Assert.Contains("Modificado", activity.SpecialProperties);
-        Assert.Equal("empresa", activity.CompanyInternalName);
         Assert.Equal(Now.AddHours(2), activity.LastEditedAt);
     }
 
@@ -49,9 +49,9 @@ public sealed class CatalogActivityTests
     [Fact]
     public void InvalidConfigurationIsRejectedWithoutModifyingTheActivity()
     {
-        var activity = new CatalogActivity(Guid.NewGuid(), TypeId, "curso", "Curso", true, "[]", "[]", null, ActorId, Now);
+        var activity = new CatalogActivity(Guid.NewGuid(), TypeId, "curso", "Curso", true, "[]", "[]", ActorId, Now);
 
-        Assert.Throws<ArgumentException>(() => activity.UpdateConfiguration("{}", "[]", null, ActorId, Now));
+        Assert.Throws<ArgumentException>(() => activity.UpdateConfiguration("{}", "[]", ActorId, Now));
 
         Assert.Equal("[]", activity.SpecialProperties);
         Assert.Null(activity.LastEditedAt);

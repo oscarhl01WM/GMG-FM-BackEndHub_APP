@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Hub.Models.Activities;
 
@@ -10,7 +12,7 @@ public sealed class CatalogActivity
     private CatalogActivity() { }
 
     public CatalogActivity(Guid id, Guid typeId, string sourceValue, string name, bool available,
-        string specialProperties, string criteria, string? companyInternalName, Guid actorId, DateTimeOffset now)
+        string specialProperties, string criteria, Guid actorId, DateTimeOffset now)
     {
         if (id == Guid.Empty || typeId == Guid.Empty || actorId == Guid.Empty)
             throw new ArgumentException("Los identificadores son obligatorios.");
@@ -26,7 +28,6 @@ public sealed class CatalogActivity
         AvailableForSelection = available;
         SpecialProperties = specialProperties;
         Criteria = criteria;
-        CompanyInternalName = companyInternalName;
         CreatedBy = actorId;
         CreatedAt = now.ToUniversalTime();
     }
@@ -37,9 +38,27 @@ public sealed class CatalogActivity
     public byte[] SourceValueHash { get; private set; } = null!;
     public string Name { get; private set; } = null!;
     public bool AvailableForSelection { get; private set; }
-    public string SpecialProperties { get; private set; } = "[]";
+    public string ActivityTemplate { get; private set; } = "{\"schemaVersion\":1,\"specialProperties\":[],\"modules\":[],\"localFields\":[]}";
+    [NotMapped]
+    public string SpecialProperties
+    {
+        get => JsonNode.Parse(ActivityTemplate)?["specialProperties"]?.ToJsonString() ?? throw new InvalidOperationException("La plantilla no es válida.");
+        private set
+        {
+            var template = JsonNode.Parse(ActivityTemplate) as JsonObject ?? throw new InvalidOperationException("La plantilla no es válida.");
+            template["specialProperties"] = JsonNode.Parse(value);
+            ActivityTemplate = template.ToJsonString();
+        }
+    }
+
+    /// <summary>Actualiza una plantilla de actividad previamente validada.</summary>
+    public void UpdateTemplate(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (document.RootElement.ValueKind != JsonValueKind.Object) throw new ArgumentException("La plantilla no es válida.", nameof(json));
+        ActivityTemplate = json;
+    }
     public string Criteria { get; private set; } = "[]";
-    public string? CompanyInternalName { get; private set; }
     public Guid CreatedBy { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
     public Guid? LastEditedBy { get; private set; }
@@ -67,17 +86,29 @@ public sealed class CatalogActivity
     }
 
     /// <summary>Guarda una sobrescritura local sin modificar el tipo ni los datos de origen.</summary>
-    public bool UpdateConfiguration(string specialProperties, string criteria, string? companyInternalName,
+    public bool UpdateConfiguration(string specialProperties, string criteria,
         Guid actorId, DateTimeOffset now)
     {
         if (actorId == Guid.Empty) throw new ArgumentException("El usuario es obligatorio.", nameof(actorId));
         ValidateArray(specialProperties);
         ValidateArray(criteria);
-        if (SpecialProperties == specialProperties && Criteria == criteria && CompanyInternalName == companyInternalName)
+        if (SpecialProperties == specialProperties && Criteria == criteria)
             return false;
         SpecialProperties = specialProperties;
         Criteria = criteria;
-        CompanyInternalName = companyInternalName;
+        LastEditedBy = actorId;
+        LastEditedAt = now.ToUniversalTime();
+        return true;
+    }
+
+    /// <summary>Guarda plantilla y criterio en un solo cambio de auditoría.</summary>
+    public bool UpdateActivityConfiguration(string template, string criteria, Guid actorId, DateTimeOffset now)
+    {
+        if (actorId == Guid.Empty) throw new ArgumentException("El usuario es obligatorio.", nameof(actorId));
+        ValidateArray(criteria);
+        if (ActivityTemplate == template && Criteria == criteria) return false;
+        UpdateTemplate(template);
+        Criteria = criteria;
         LastEditedBy = actorId;
         LastEditedAt = now.ToUniversalTime();
         return true;

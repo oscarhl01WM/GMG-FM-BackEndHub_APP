@@ -55,7 +55,6 @@ builder.Services.AddScoped<SyncStudentIdentityService>();
 builder.Services.AddScoped<IActivityTypeRepository, ActivityTypeRepository>();
 builder.Services.AddScoped<CreateActivityTypeService>();
 builder.Services.AddScoped<ActivityTypeQueryService>();
-builder.Services.AddScoped<UpdateActivityTypeDefaultsService>();
 builder.Services.AddScoped<SynchronizeActivityTypesService>();
 builder.Services.AddScoped<ActivityCatalogRepository>();
 builder.Services.AddScoped<IActivityCatalogRepository>(services => services.GetRequiredService<ActivityCatalogRepository>());

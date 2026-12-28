@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Hub.Models.ActivityTypes;
+using Hub.Business.Activities;
 
 namespace Hub.Business.ActivityTypes;
 
@@ -10,11 +11,21 @@ public sealed class CreateActivityTypeRequest
     public string? InternalName { get; init; }
 
     public IReadOnlyList<CreateSpecialPropertyRequest> SpecialProperties { get; init; } = [];
+    public TypeTemplateRequest? TypeTemplate { get; init; }
+    public ActivityCriterion? DefaultCriterion { get; init; }
+    public bool IsPlaceholder { get; init; }
+}
+
+public sealed class TypeTemplateRequest
+{
+    public int SchemaVersion { get; init; } = 1;
+    public IReadOnlyList<CreateSpecialPropertyRequest>? SpecialProperties { get; init; }
 }
 
 /// <summary>Los metadatos remotos son consultados nuevamente por el servidor.</summary>
 public sealed class CreateSpecialPropertyRequest
 {
+    public Guid? Id { get; init; }
     [Required]
     public bool? IsLocal { get; init; }
 
@@ -53,4 +64,6 @@ public interface IActivityTypeRepository
         IReadOnlyList<string> remotePropertyInternalNames, CancellationToken cancellationToken);
     Task<ActivityTypeWriteResult> UpdateAsync(ActivityType activityType, byte[] expectedVersion,
         CancellationToken cancellationToken);
+    Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType activityType, byte[] expectedVersion,
+        IReadOnlyList<string> remoteNames, CancellationToken cancellationToken);
 }

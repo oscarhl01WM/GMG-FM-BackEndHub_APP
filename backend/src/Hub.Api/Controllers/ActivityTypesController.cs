@@ -9,7 +9,7 @@ namespace Hub.Api.Controllers;
 [ApiController]
 [Authorize(Roles = nameof(UserRole.SuperAdmin))]
 [Route("api/v1/activity-types")]
-public sealed class ActivityTypesController(CreateActivityTypeService create, ActivityTypeQueryService query, UpdateActivityTypeDefaultsService defaults) : ControllerBase
+public sealed class ActivityTypesController(CreateActivityTypeService create, ActivityTypeQueryService query) : ControllerBase
 {
     [HttpGet("hubspot-properties/{internalName}")]
     [ProducesResponseType(typeof(HubSpotPropertyMetadata), StatusCodes.Status200OK)]
@@ -74,27 +74,35 @@ public sealed class ActivityTypesController(CreateActivityTypeService create, Ac
     }
 
 
-    [HttpPut("{id:guid}/defaults")]
+    [HttpPut("{id:guid}/configuration")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> UpdateDefaults(Guid id, [FromBody] UpdateActivityTypeDefaultsRequest request,
+    [ProducesResponseType(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    public async Task<IActionResult> UpdateConfiguration(Guid id, [FromBody] UpdateActivityTypeConfigurationRequest request,
         CancellationToken cancellationToken)
     {
-        if (request is null || string.IsNullOrEmpty(request.Version) || !ActivityCriteriaRules.IsValid(request.Criteria))
-            return BadRequest(new { code = "invalid_input", message = "Revisa los criterios proporcionados." });
+        if (request is null || string.IsNullOrEmpty(request.Version) || request.IsPlaceholder is null) return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." });
         byte[] version;
         try { version = Convert.FromBase64String(request.Version); }
-        catch (FormatException) { return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." }); }
-        if (version.Length != 8) return BadRequest(new { code = "invalid_input", message = "Revisa los datos proporcionados." });
-        var result = await defaults.UpdateAsync(id, version, request.Criteria, request.CompanyInternalName, cancellationToken);
+        catch (FormatException) { return BadRequest(new { code = "invalid_input", message = "Versión no válida." }); }
+        if (version.Length != 8) return BadRequest(new { code = "invalid_input", message = "Versión no válida." });
+        var result = await create.UpdateConfigurationAsync(id, version, request.TypeTemplate, request.DefaultCriterion, request.IsPlaceholder.Value, cancellationToken);
         return result switch
         {
-            ActivityTypeDefaultsResult.Saved => NoContent(),
-            ActivityTypeDefaultsResult.NotFound => NotFound(new { code = "not_found", message = "No se encontró el tipo." }),
-            ActivityTypeDefaultsResult.Conflict => Conflict(new { code = "conflict", message = "El tipo cambió. Recarga e inténtalo de nuevo." }),
-            _ => BadRequest(new { code = "invalid_input", message = "Revisa los criterios proporcionados." })
+            ActivityTypeCreateStatus.Created => NoContent(),
+            ActivityTypeCreateStatus.NotFound => NotFound(new { code = "not_found", message = "No se encontró el tipo o la propiedad." }),
+            ActivityTypeCreateStatus.Conflict => Conflict(new { code = "conflict", message = "El tipo cambió. Recarga e inténtalo de nuevo." }),
+            ActivityTypeCreateStatus.DuplicateRemoteProperty => Conflict(new { code = "duplicate_property", message = "La propiedad ya está en uso." }),
+            ActivityTypeCreateStatus.InvalidInput => LookupError(PropertyLookupStatus.InvalidInput),
+            ActivityTypeCreateStatus.Unsupported => LookupError(PropertyLookupStatus.Unsupported),
+            ActivityTypeCreateStatus.Unavailable => LookupError(PropertyLookupStatus.Unavailable),
+            _ => LookupError(PropertyLookupStatus.InvalidResponse)
         };
     }
 
@@ -108,4 +116,5 @@ public sealed class ActivityTypesController(CreateActivityTypeService create, Ac
     };
 }
 
-public sealed record UpdateActivityTypeDefaultsRequest(string? Version, IReadOnlyList<ActivityCriterion>? Criteria, string? CompanyInternalName);
+
+public sealed record UpdateActivityTypeConfigurationRequest(string? Version, TypeTemplateRequest? TypeTemplate, ActivityCriterion? DefaultCriterion, bool? IsPlaceholder);

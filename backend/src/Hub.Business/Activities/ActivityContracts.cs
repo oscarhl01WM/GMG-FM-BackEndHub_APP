@@ -12,7 +12,10 @@ public sealed record ActivityListItem(
     Guid CreatedBy,
     DateTimeOffset CreatedAt,
     Guid? LastEditedBy,
-    DateTimeOffset? LastEditedAt);
+    DateTimeOffset? LastEditedAt)
+{
+    public string ConfigurationStatus { get; init; } = "pending_configuration";
+}
 
 /// <summary>Estado de una lectura de opciones de una propiedad principal.</summary>
 public enum ActivitySourceReadStatus
@@ -44,13 +47,29 @@ public sealed record ActivitySynchronizationResult(
     int ProcessedTypes,
     int UpdatedTypes,
     int FailedTypes,
-    IReadOnlyList<ActivitySynchronizationError> Errors);
+    IReadOnlyList<ActivitySynchronizationError> Errors)
+{
+    public int SkippedTypes { get; init; }
+    public IReadOnlyList<ActivitySynchronizationError> Skipped { get; init; } = [];
+}
 
 
 /// <summary>Configuración actual de una actividad sin exponer entidades de base de datos.</summary>
 public sealed record ActivityDetail(Guid Id, Guid TypeId, string TypeName, string Name,
     bool AvailableForSelection, IReadOnlyList<SpecialPropertyView> SpecialProperties, IReadOnlyList<ActivityCriterion> Criteria,
-    string? CompanyInternalName, string Version, Guid CreatedBy, DateTimeOffset CreatedAt,
-    Guid? LastEditedBy, DateTimeOffset? LastEditedAt);
+    string Version, Guid CreatedBy, DateTimeOffset CreatedAt,
+    Guid? LastEditedBy, DateTimeOffset? LastEditedAt)
+{
+    public ActivityTemplateView? ActivityTemplate { get; init; }
+    public ActivityCriterion? Criterion => Criteria.FirstOrDefault();
+    public string ConfigurationStatus { get; init; } = "pending_configuration";
+    public IReadOnlyList<string> ConfigurationIssues { get; init; } = [];
+}
 
 public enum ActivityConfigurationWriteResult { Saved, NotFound, Invalid, Conflict }
+
+/// <summary>Plantilla de actividad que permanece independiente del tipo de origen.</summary>
+public sealed record ActivityTemplateView(int SchemaVersion, IReadOnlyList<SpecialPropertyView> SpecialProperties,
+    IReadOnlyList<ActivityModule> Modules, IReadOnlyList<ActivityLocalField> LocalFields);
+public sealed record ActivityModule(Guid Id, string Name, ActivityCriterion? Criterion);
+public sealed record ActivityLocalField(Guid Id, string Name, string PropertyType, bool IsRequiredForCompletion);

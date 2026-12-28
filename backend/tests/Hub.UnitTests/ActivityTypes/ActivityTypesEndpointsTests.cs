@@ -28,11 +28,10 @@ public sealed class ActivityTypesEndpointsTests
     public void ControllerDoesNotExposeAnOperationToChangeTheOriginOfAnExistingProperty()
     {
         var methods = typeof(ActivityTypesController).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly);
-        var put = Assert.Single(methods, method => method.GetCustomAttributes(typeof(HttpPutAttribute), true).Length > 0);
-        Assert.Equal(nameof(ActivityTypesController.UpdateDefaults), put.Name);
+        Assert.Contains(methods, method => method.Name == nameof(ActivityTypesController.UpdateConfiguration));
         Assert.DoesNotContain(methods, method => method.GetCustomAttributes(typeof(HttpPatchAttribute), true).Length > 0);
-        Assert.DoesNotContain(typeof(UpdateActivityTypeDefaultsRequest).GetProperties(),
-            property => property.Name is "InternalName" or "SpecialProperties" or "PropertyType");
+        Assert.DoesNotContain(typeof(UpdateActivityTypeConfigurationRequest).GetProperties(),
+            property => property.Name is "InternalName" or "PropertyType");
     }
 
     [Fact]
@@ -61,7 +60,7 @@ public sealed class ActivityTypesEndpointsTests
         var handler = new MetadataHandler();
         var reader = new HubSpotPropertyClient(new HttpClient(handler) { BaseAddress = new Uri("https://example.test/") });
         var repository = new Repository();
-        var controller = new ActivityTypesController(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository), new UpdateActivityTypeDefaultsService(repository));
+        var controller = new ActivityTypesController(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository));
 
         var result = Assert.IsType<OkObjectResult>(await controller.FindProperty("campo", default));
 
@@ -109,7 +108,7 @@ public sealed class ActivityTypesEndpointsTests
     }
 
     private static ActivityTypesController Controller(Reader reader, Repository repository) =>
-        new(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository), new UpdateActivityTypeDefaultsService(repository));
+        new(new CreateActivityTypeService(reader, repository), new ActivityTypeQueryService(repository));
 
     private sealed class MetadataHandler : HttpMessageHandler
     {
@@ -150,6 +149,8 @@ public sealed class ActivityTypesEndpointsTests
             if (WriteResult == ActivityTypeWriteResult.Saved) item = activityType;
             return Task.FromResult(WriteResult);
         }
+        public Task<ActivityTypeWriteResult> UpdateConfigurationAsync(ActivityType item, byte[] version, IReadOnlyList<string> names, CancellationToken token) => throw new NotSupportedException();
+
         public Task<ActivityTypeWriteResult> UpdateAsync(ActivityType activityType, byte[] expectedVersion, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

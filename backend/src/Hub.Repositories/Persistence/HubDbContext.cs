@@ -25,14 +25,15 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         var activityType = modelBuilder.Entity<ActivityType>();
         activityType.ToTable("ACTIVITY_TYPE", table =>
             {
-            table.HasCheckConstraint("CK_ACTIVITY_TYPE_SpecialProperties_Json", "ISJSON([SpecialProperties]) = 1");
+            table.HasCheckConstraint("CK_ACTIVITY_TYPE_TypeTemplate_Json", "ISJSON([TypeTemplate]) = 1");
             table.HasCheckConstraint("CK_ACTIVITY_TYPE_DefaultCriteria_Json", "ISJSON([DefaultCriteria]) = 1");
         });
         activityType.HasKey(x => x.Id);
         activityType.Property(x => x.Name).IsRequired();
         activityType.Property(x => x.InternalName).IsRequired();
         activityType.Property(x => x.PropertyType).HasMaxLength(32).IsRequired();
-        activityType.Property(x => x.SpecialProperties).IsRequired();
+        activityType.Property(x => x.TypeTemplate).IsRequired();
+        activityType.Property(x => x.IsPlaceholder).HasDefaultValue(false);
         activityType.Property(x => x.DefaultCriteria).HasDefaultValue("[]").IsRequired();
         activityType.Property(x => x.ActivitySyncGeneration).HasDefaultValue(0L);
         activityType.Property(x => x.NormalizedName).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
@@ -44,14 +45,14 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         var catalog = modelBuilder.Entity<CatalogActivity>();
         catalog.ToTable("CATALOG_ACTIVITY", table =>
         {
-            table.HasCheckConstraint("CK_CATALOG_ACTIVITY_SpecialProperties_Json", "ISJSON([SpecialProperties]) = 1");
+            table.HasCheckConstraint("CK_CATALOG_ACTIVITY_ActivityTemplate_Json", "ISJSON([ActivityTemplate]) = 1");
             table.HasCheckConstraint("CK_CATALOG_ACTIVITY_Criteria_Json", "ISJSON([Criteria]) = 1");
         });
         catalog.HasKey(x => x.Id);
         catalog.Property(x => x.SourceValue).IsRequired();
         catalog.Property(x => x.SourceValueHash).HasColumnType("binary(32)").IsRequired();
         catalog.Property(x => x.Name).IsRequired();
-        catalog.Property(x => x.SpecialProperties).IsRequired();
+        catalog.Property(x => x.ActivityTemplate).IsRequired();
         catalog.Property(x => x.Criteria).IsRequired();
         catalog.Property(x => x.Version).IsRowVersion();
         catalog.HasOne<ActivityType>().WithMany().HasForeignKey(x => x.TypeId).OnDelete(DeleteBehavior.Restrict);

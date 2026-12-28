@@ -111,6 +111,66 @@ public sealed class ActivityTypeRepositoryTests
         Assert.Empty(await verify.RemotePropertyReservations.ToListAsync());
     }
 
+    [Fact]
+    public async Task ConfigurationUpdateReplacesReservationsTogetherWithTemplate()
+    {
+        var options = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options;
+        await using var db = new HubDbContext(options);
+        var repository = new ActivityTypeRepository(db);
+        var type = TypeWithRemote("Primero", "primero", "curso");
+        Assert.Equal(ActivityTypeWriteResult.Saved, await repository.CreateAsync(type, ["curso"], default));
+        var stored = (await repository.FindByIdAsync(type.Id, default))!;
+        stored.UpdateSpecialProperties(stored.SpecialProperties.Replace("curso", "taller"));
+        Assert.Equal(ActivityTypeWriteResult.Saved, await repository.UpdateConfigurationAsync(stored, stored.Version, ["taller"], default));
+        Assert.Equal("taller", Assert.Single(await db.RemotePropertyReservations.ToListAsync()).InternalName);
+        Assert.Contains("taller", (await repository.FindByIdAsync(type.Id, default))!.SpecialProperties);
+    }
+
+    [Fact]
+    public async Task ConfigurationUpdateRejectsReservationBelongingToAnotherType()
+    {
+        var options = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options;
+        await using var db = new HubDbContext(options);
+        var repository = new ActivityTypeRepository(db);
+        var first = TypeWithRemote("Primero", "primero", "curso");
+        var second = TypeWithRemote("Segundo", "segundo", "taller");
+        await repository.CreateAsync(first, ["curso"], default);
+        await repository.CreateAsync(second, ["taller"], default);
+        var stored = (await repository.FindByIdAsync(first.Id, default))!;
+        stored.UpdateSpecialProperties(stored.SpecialProperties.Replace("curso", "taller"));
+        Assert.Equal(ActivityTypeWriteResult.DuplicateRemoteProperty, await repository.UpdateConfigurationAsync(stored, stored.Version, ["taller"], default));
+        Assert.Contains("curso", (await repository.FindByIdAsync(first.Id, default))!.SpecialProperties);
+        Assert.Equal(2, await db.RemotePropertyReservations.CountAsync());
+    }
+
+    [Fact]
+    public async Task FailedConfigurationWriteDoesNotLeavePartialChanges()
+    {
+        var name = Guid.NewGuid().ToString();
+        var normal = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(name)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options;
+        Guid id;
+        await using (var db = new HubDbContext(normal))
+        {
+            var type = TypeWithRemote("Primero", "primero", "curso"); id = type.Id;
+            await new ActivityTypeRepository(db).CreateAsync(type, ["curso"], default);
+        }
+        var failing = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(name)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning)).AddInterceptors(new WriteFailure()).Options;
+        await using (var db = new HubDbContext(failing))
+        {
+            var repo = new ActivityTypeRepository(db);
+            var type = (await repo.FindByIdAsync(id, default))!;
+            type.UpdateSpecialProperties(type.SpecialProperties.Replace("curso", "taller"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => repo.UpdateConfigurationAsync(type, type.Version, ["taller"], default));
+        }
+        await using var verify = new HubDbContext(normal);
+        Assert.Contains("curso", (await verify.ActivityTypes.SingleAsync(item => item.Id == id)).SpecialProperties);
+        Assert.Equal("curso", Assert.Single(await verify.RemotePropertyReservations.ToListAsync()).InternalName);
+    }
+
     private static ActivityType TypeWithRemote(string name, string internalName, string remote) =>
         new(Guid.NewGuid(), name, internalName, "text",
             [new SpecialProperty(Guid.NewGuid(), "Campo", "text", false, true, remote, null)]);
