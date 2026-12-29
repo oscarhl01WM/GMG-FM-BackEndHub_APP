@@ -125,7 +125,7 @@ public sealed class SqlManualRouteLinkCandidatesQuery(
                 join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
                 where activity.TypeId == target.ActivityTypeId
                 select new { Activity = activity, TypeName = type.Name }).ToArrayAsync(token);
-            var priorIds = target is null ? [] : await db.ActivityAssignments.AsNoTracking().Where(x => x.StudentId == route.StudentId)
+            var priorIds = target is null ? [] : await db.ActivityAssignments.AsNoTracking().Where(x => x.StudentId == route.StudentId && x.Status == 0)
                 .Select(x => x.ActivityId).Distinct().ToArrayAsync(token);
             var newCandidates = catalog.Select(row => new ManualNewCandidateInput(row.Activity.Id, row.Activity.TypeId,
                 row.Activity.Name, row.TypeName, row.Activity.CreatedAt, Convert.ToBase64String(row.Activity.Version),
