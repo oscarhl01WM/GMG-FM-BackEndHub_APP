@@ -7,9 +7,98 @@ namespace Hub.Api.Students;
 
 /// <summary>Adaptador de lectura; la composición y las credenciales requieren aprobación y configuración por host.</summary>
 public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, CancellationToken, Task>? delay = null,
-    string? pipelineId = null) : IStudentProfileReader, IStudentStateReader
+    string? pipelineId = null) : IStudentProfileReader, IStudentStateReader, IStudentCrmBatchReader
 {
     private readonly Func<TimeSpan, CancellationToken, Task> delay = delay ?? Task.Delay;
+
+    public Task<StudentCrmBatch<StudentContactProjection>> ReadCacheContactsAsync(IReadOnlyList<string> contactIds,
+        CancellationToken cancellationToken) => ReadCacheBatchAsync("contacts", contactIds,
+        ["firstname", "lastname", "cedula", "email", "telefono_celular"], ProjectContact, cancellationToken);
+
+    public Task<StudentCrmBatch<StudentDealProjection>> ReadCacheDealsAsync(IReadOnlyList<string> dealIds,
+        CancellationToken cancellationToken) => ReadCacheBatchAsync("deals", dealIds,
+        ["estado", "pipeline", "especialidad_tecnico", "especialidad", "coordinador_a_cargo"], ProjectDeal, cancellationToken);
+
+    public async Task<StudentContactProjection> ReadCacheContactAsync(string contactId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var contact = await GetObjectAsync($"/crm/v3/objects/contacts/{EscapeId(contactId)}?properties=firstname,lastname,cedula,email,telefono_celular", cancellationToken);
+            VerifyId(contact.RootElement, contactId);
+            return ProjectContact(contact.RootElement);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw Unavailable(); }
+        catch (Exception error) when (error is HttpRequestException or IOException) { throw Unavailable(); }
+    }
+
+    public async Task<StudentDealProjection?> ReadCacheDealAsync(string dealId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await GetWithRetryAsync($"/crm/v3/objects/deals/{EscapeId(dealId)}?properties=estado,pipeline,especialidad_tecnico,especialidad,coordinador_a_cargo", cancellationToken);
+            if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            if (!response.IsSuccessStatusCode) throw HttpFailure(response);
+            using var document = await ParseAsync(response, cancellationToken);
+            VerifyId(document.RootElement, dealId);
+            return ProjectDeal(document.RootElement);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw Unavailable(); }
+        catch (Exception error) when (error is HttpRequestException or IOException) { throw Unavailable(); }
+    }
+
+    private static StudentContactProjection ProjectContact(JsonElement item)
+    {
+        var properties = RequiredProperties(item);
+        return new(ReadProperty(properties, "firstname"), ReadProperty(properties, "lastname"),
+            ReadProperty(properties, "cedula"), ReadProperty(properties, "email"), ReadProperty(properties, "telefono_celular"));
+    }
+
+    private static StudentDealProjection ProjectDeal(JsonElement item)
+    {
+        var properties = RequiredProperties(item);
+        return new(ReadProperty(properties, "estado"), ReadProperty(properties, "pipeline"),
+            ReadProperty(properties, "especialidad_tecnico"), ReadProperty(properties, "especialidad"),
+            ReadProperty(properties, "coordinador_a_cargo"), IsArchived(item));
+    }
+
+    private async Task<StudentCrmBatch<T>> ReadCacheBatchAsync<T>(string objectType, IReadOnlyList<string> ids,
+        string[] fields, Func<JsonElement, T> project, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        var values = new Dictionary<string, T>(StringComparer.Ordinal);
+        var unresolved = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var chunk in ids.Distinct(StringComparer.Ordinal).Chunk(100))
+            {
+                foreach (var id in chunk) _ = EscapeId(id);
+                using var response = await SendWithRetryAsync(() => new HttpRequestMessage(HttpMethod.Post,
+                    $"/crm/v3/objects/{objectType}/batch/read")
+                {
+                    Content = JsonContent.Create(new { properties = fields, inputs = chunk.Select(id => new { id }) })
+                }, cancellationToken);
+                if (!response.IsSuccessStatusCode) throw HttpFailure(response);
+                using var document = await ParseAsync(response, cancellationToken);
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("results", out var results) ||
+                    results.ValueKind != JsonValueKind.Array || (root.TryGetProperty("status", out var status) &&
+                    (status.ValueKind != JsonValueKind.String || status.GetString() != "COMPLETE"))) throw InvalidResponse();
+                var requested = chunk.ToHashSet(StringComparer.Ordinal);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in results.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var idValue) || idValue.ValueKind != JsonValueKind.String ||
+                        idValue.GetString() is not { } id || !requested.Contains(id) || !seen.Add(id)) throw InvalidResponse();
+                    try { values.Add(id, project(item)); }
+                    catch (InvalidOperationException) { unresolved.Add(id); }
+                }
+                foreach (var id in chunk) if (!values.ContainsKey(id)) unresolved.Add(id);
+            }
+            return new(values, unresolved);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { throw Unavailable(); }
+        catch (Exception error) when (error is HttpRequestException or IOException) { throw Unavailable(); }
+    }
 
     public async Task<IReadOnlyDictionary<string, string?>> ReadStatesAsync(IReadOnlyList<string> hubspotDealIds,
         CancellationToken cancellationToken)
@@ -151,11 +240,11 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             using var archived = await GetWithRetryAsync($"{path}&archived=true", cancellationToken);
-            if (!archived.IsSuccessStatusCode) throw Unavailable();
+            if (!archived.IsSuccessStatusCode) throw HttpFailure(archived);
             return await ParseAsync(archived, cancellationToken);
         }
 
-        if (!response.IsSuccessStatusCode) throw Unavailable();
+        if (!response.IsSuccessStatusCode) throw HttpFailure(response);
         return await ParseAsync(response, cancellationToken);
     }
 
@@ -190,14 +279,14 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
         }
         catch (JsonException)
         {
-            throw Unavailable();
+            throw InvalidResponse();
         }
     }
 
     private static JsonElement RequiredProperties(JsonElement root)
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("properties", out var properties) ||
-            properties.ValueKind != JsonValueKind.Object) throw Unavailable();
+            properties.ValueKind != JsonValueKind.Object) throw InvalidResponse();
         return properties;
     }
 
@@ -208,7 +297,7 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
         {
             JsonValueKind.True => true,
             JsonValueKind.False => false,
-            _ => throw Unavailable()
+            _ => throw InvalidResponse()
         };
     }
 
@@ -216,30 +305,35 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
     {
         if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("id", out var id) ||
             id.ValueKind != JsonValueKind.String || !string.Equals(id.GetString(), expected, StringComparison.Ordinal))
-            throw Unavailable();
+            throw InvalidResponse();
     }
 
     private static string? ReadProperty(JsonElement properties, string name)
     {
-        if (!properties.TryGetProperty(name, out var value)) throw Unavailable();
+        if (!properties.TryGetProperty(name, out var value)) throw InvalidResponse();
         if (value.ValueKind == JsonValueKind.Null) return null;
-        if (value.ValueKind != JsonValueKind.String) throw Unavailable();
+        if (value.ValueKind != JsonValueKind.String) throw InvalidResponse();
         return value.GetString();
     }
 
     private static string? ReadOptionalString(JsonElement root, string name)
     {
         if (!root.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
-        if (value.ValueKind != JsonValueKind.String) throw Unavailable();
+        if (value.ValueKind != JsonValueKind.String) throw InvalidResponse();
         return value.GetString();
     }
 
     private static string EscapeId(string value)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value);
-        if (value is "." or ".." || value.Any(char.IsControl)) throw Unavailable();
+        if (value is "." or ".." || value.Any(char.IsControl)) throw InvalidResponse();
         return Uri.EscapeDataString(value);
     }
 
-    private static InvalidOperationException Unavailable() => new("No fue posible consultar el perfil de HubSpot.");
+    private static InvalidOperationException Unavailable() => StudentCrmFailure.Create("unavailable");
+    private static InvalidOperationException InvalidResponse() => StudentCrmFailure.Create("invalid_response");
+    private static InvalidOperationException HttpFailure(HttpResponseMessage response) => StudentCrmFailure.Create(
+        response.StatusCode == HttpStatusCode.TooManyRequests ? "rate_limited" :
+        (int)response.StatusCode >= 500 || response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+            ? "unavailable" : "invalid_response");
 }

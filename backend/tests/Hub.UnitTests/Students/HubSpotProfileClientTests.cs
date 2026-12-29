@@ -1,12 +1,95 @@
 using System.Net;
 using System.Text;
 using Hub.Api.Students;
+using Hub.Business.Students;
 using Xunit;
 
 namespace Hub.UnitTests.Students;
 
 public sealed class HubSpotProfileClientTests
 {
+    [Fact]
+    public async Task CacheContactsAreReadInBatchesOfAtMostOneHundredWithOnlyApprovedProperties()
+    {
+        var call = 0;
+        var handler = new FakeHandler(request =>
+        {
+            Assert.Equal(HttpMethod.Post, request.Method);
+            Assert.Equal("/crm/v3/objects/contacts/batch/read", request.RequestUri!.AbsolutePath);
+            var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var parsed = System.Text.Json.JsonDocument.Parse(body);
+            var properties = parsed.RootElement.GetProperty("properties").EnumerateArray().Select(x => x.GetString()).ToArray();
+            Assert.Equal(new[] { "firstname", "lastname", "cedula", "email", "telefono_celular" }, properties);
+            var inputs = parsed.RootElement.GetProperty("inputs").EnumerateArray().ToArray();
+            Assert.InRange(inputs.Length, 1, 100);
+            call++;
+            var results = inputs.Select(input => new { id = input.GetProperty("id").GetString(),
+                properties = new { firstname = "Ejemplo", lastname = (string?)null, cedula = (string?)null, email = (string?)null, telefono_celular = (string?)null } });
+            return Json(System.Text.Json.JsonSerializer.Serialize(new { status = "COMPLETE", results }));
+        });
+        var client = CreateClient(handler);
+        var batch = await client.ReadCacheContactsAsync(Enumerable.Range(0, 101).Select(i => $"contact-{i}").ToArray(), default);
+        Assert.Equal(2, call);
+        Assert.Equal(101, batch.Values.Count);
+        Assert.Empty(batch.UnresolvedIds);
+        Assert.Null(batch.Values["contact-0"].LastName);
+    }
+
+    [Fact]
+    public async Task CacheBatchMissingResultIsUnresolvedNotDeleted()
+    {
+        var handler = new FakeHandler(_ => Json("{\"status\":\"COMPLETE\",\"results\":[]}"));
+        var batch = await CreateClient(handler).ReadCacheContactsAsync(["contact-a"], default);
+        Assert.Empty(batch.Values);
+        Assert.Contains("contact-a", batch.UnresolvedIds);
+    }
+
+    [Fact]
+    public async Task CacheBatchRejectsUnexpectedIds()
+    {
+        var handler = new FakeHandler(_ => Json("{\"status\":\"COMPLETE\",\"results\":[{\"id\":\"different\",\"properties\":{}}]}"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CreateClient(handler).ReadCacheContactsAsync(["contact-a"], default));
+    }
+
+    [Fact]
+    public async Task CacheBatchKeepsValidRecordsWhenOneRecordIsIncomplete()
+    {
+        var handler = new FakeHandler(_ => Json("{\"status\":\"COMPLETE\",\"results\":[{\"id\":\"contact-a\",\"properties\":{\"firstname\":\"A\",\"lastname\":null,\"cedula\":null,\"email\":null,\"telefono_celular\":null}},{\"id\":\"contact-b\",\"properties\":{\"firstname\":\"B\"}}]}"));
+        var batch = await CreateClient(handler).ReadCacheContactsAsync(["contact-a", "contact-b"], default);
+        Assert.Equal("A", batch.Values["contact-a"].FirstName);
+        Assert.Contains("contact-b", batch.UnresolvedIds);
+    }
+
+    [Fact]
+    public async Task CacheMissingDealIsConfirmedIndividually()
+    {
+        var handler = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        Assert.Null(await CreateClient(handler).ReadCacheDealAsync("deal-a", default));
+        Assert.Single(handler.Paths);
+    }
+
+    [Fact]
+    public async Task CacheArchivedContactFallsBackToArchivedLookup()
+    {
+        var handler = new FakeHandler(request => request.RequestUri!.Query.Contains("archived=true", StringComparison.Ordinal)
+            ? Json("{\"id\":\"contact-a\",\"archived\":true,\"properties\":{\"firstname\":\"Ejemplo\",\"lastname\":null,\"cedula\":null,\"email\":null,\"telefono_celular\":null}}")
+            : new HttpResponseMessage(HttpStatusCode.NotFound));
+        var contact = await CreateClient(handler).ReadCacheContactAsync("contact-a", default);
+        Assert.Equal("Ejemplo", contact.FirstName);
+        Assert.Equal(2, handler.Paths.Count);
+    }
+
+    [Fact]
+    public async Task CacheClassifiesInvalidDataSeparatelyFromRateLimiting()
+    {
+        var invalid = CreateClient(new FakeHandler(_ => Json("{\"id\":\"contact-a\",\"properties\":{\"firstname\":\"A\"}}")));
+        var invalidError = await Assert.ThrowsAsync<InvalidOperationException>(() => invalid.ReadCacheContactAsync("contact-a", default));
+        Assert.Equal("invalid_response", StudentCrmFailure.Category(invalidError));
+        var throttled = new HubSpotProfileClient(new HttpClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.TooManyRequests)))
+        { BaseAddress = new Uri("https://api.hubapi.com/") }, (_, _) => Task.CompletedTask);
+        var rateError = await Assert.ThrowsAsync<InvalidOperationException>(() => throttled.ReadCacheContactsAsync(["contact-a"], default));
+        Assert.Equal("rate_limited", StudentCrmFailure.Category(rateError));
+    }
     [Fact]
     public async Task DirectoryReadsOnlyTheContactFieldsNeededForTheList()
     {

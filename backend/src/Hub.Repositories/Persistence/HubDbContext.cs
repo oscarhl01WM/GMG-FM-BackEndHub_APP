@@ -16,6 +16,12 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<Coverage> Coverages => Set<Coverage>();
     public DbSet<CoverageChange> CoverageChanges => Set<CoverageChange>();
     public DbSet<StudentRecord> Students => Set<StudentRecord>();
+    public DbSet<StudentCrmCacheRecord> StudentCrmCache => Set<StudentCrmCacheRecord>();
+    public DbSet<StudentCrmOwnerCacheRecord> StudentCrmOwners => Set<StudentCrmOwnerCacheRecord>();
+    public DbSet<StudentCrmOwnerLookupRecord> StudentCrmOwnerLookups => Set<StudentCrmOwnerLookupRecord>();
+    public DbSet<StudentCacheRefreshRequest> StudentCacheRefreshRequests => Set<StudentCacheRefreshRequest>();
+    public DbSet<StudentCacheLease> StudentCacheLeases => Set<StudentCacheLease>();
+    public DbSet<StudentCacheSchedule> StudentCacheSchedules => Set<StudentCacheSchedule>();
     public DbSet<StudentSyncRun> StudentSyncRuns => Set<StudentSyncRun>();
     public DbSet<ActivityType> ActivityTypes => Set<ActivityType>();
     public DbSet<CatalogActivity> CatalogActivities => Set<CatalogActivity>();
@@ -194,10 +200,58 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         student.HasKey(x => x.Id);
         student.Property(x => x.HubspotDealId).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
         student.Property(x => x.HubspotContactId).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
+        student.Property(x => x.AssociationGeneration).HasDefaultValue(0L);
         student.HasIndex(x => x.HubspotDealId).IsUnique().HasDatabaseName("UX_STUDENT_HubspotDealId");
 
         ConfigureRouteAssignments(modelBuilder);
         ConfigureRouteAssignmentWorkflow(modelBuilder);
+
+        var cache = modelBuilder.Entity<StudentCrmCacheRecord>();
+        cache.ToTable("STUDENT_CRM_CACHE");
+        cache.HasKey(x => x.StudentId);
+        cache.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
+        cache.Property(x => x.ContactIdAtFetch).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
+        cache.Property(x => x.CoordinatorId).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2");
+        cache.Property(x => x.DealFailureCategory).HasMaxLength(64);
+        cache.Property(x => x.ContactFailureCategory).HasMaxLength(64);
+        cache.HasIndex(x => x.CoordinatorId);
+
+        var owner = modelBuilder.Entity<StudentCrmOwnerCacheRecord>();
+        owner.ToTable("STUDENT_CRM_OWNER_CACHE");
+        owner.HasKey(x => x.OwnerId);
+        owner.Property(x => x.OwnerId).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2");
+        owner.Property(x => x.Email).HasMaxLength(320).UseCollation("Latin1_General_100_CI_AS_SC");
+        owner.Property(x => x.FailureCategory).HasMaxLength(64);
+        owner.HasIndex(x => x.Email);
+
+        var lookup = modelBuilder.Entity<StudentCrmOwnerLookupRecord>();
+        lookup.ToTable("STUDENT_CRM_OWNER_LOOKUP");
+        lookup.HasKey(x => x.AccountId);
+        lookup.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AccountId).OnDelete(DeleteBehavior.Restrict);
+        lookup.Property(x => x.OwnerId).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2");
+        lookup.Property(x => x.FailureCategory).HasMaxLength(64);
+        lookup.HasOne<StudentCrmOwnerCacheRecord>().WithMany().HasForeignKey(x => x.OwnerId).OnDelete(DeleteBehavior.Restrict);
+
+        var request = modelBuilder.Entity<StudentCacheRefreshRequest>();
+        request.ToTable("STUDENT_CACHE_REFRESH_REQUEST");
+        request.HasKey(x => x.Id);
+        request.Property(x => x.Kind).HasMaxLength(32).IsRequired();
+        request.Property(x => x.DeduplicationKey).HasMaxLength(400).UseCollation("Latin1_General_100_BIN2").IsRequired();
+        request.Property(x => x.OutcomeCategory).HasMaxLength(64);
+        request.HasIndex(x => new { x.Kind, x.DeduplicationKey }).IsUnique()
+            .HasFilter("[State] < 2").HasDatabaseName("UX_STUDENT_CACHE_ACTIVE_REQUEST");
+        request.HasIndex(x => new { x.State, x.NextAttemptAtUtc });
+
+        var lease = modelBuilder.Entity<StudentCacheLease>();
+        lease.ToTable("STUDENT_CACHE_LEASE");
+        lease.HasKey(x => x.Resource);
+        lease.Property(x => x.Resource).HasMaxLength(100);
+
+        var schedule = modelBuilder.Entity<StudentCacheSchedule>();
+        schedule.ToTable("STUDENT_CACHE_SCHEDULE", table => table.HasCheckConstraint(
+            "CK_STUDENT_CACHE_SCHEDULE_IntervalHours", "[IntervalHours] > 0 AND [IntervalHours] <= 8"));
+        schedule.HasKey(x => x.Resource);
+        schedule.Property(x => x.Resource).HasMaxLength(100);
 
         var run = modelBuilder.Entity<StudentSyncRun>();
         run.ToTable("STUDENT_SYNC_RUN");

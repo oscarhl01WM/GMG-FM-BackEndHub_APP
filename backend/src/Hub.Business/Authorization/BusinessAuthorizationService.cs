@@ -12,6 +12,39 @@ public sealed class BusinessAuthorizationService(
     IClock clock,
     LocalDateProvider? coverageDate = null)
 {
+    internal async Task<IReadOnlyList<BusinessBatchAuthorizationResult>> AuthorizeReadBatchAsync(
+        IReadOnlyList<BusinessAuthorizationContext> contexts, CancellationToken cancellationToken)
+    {
+        if (contexts.Count == 0) return [];
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var context in contexts)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentException.ThrowIfNullOrWhiteSpace(context.TargetType);
+            if (context.TargetType.Length > 80) throw new ArgumentOutOfRangeException(nameof(context));
+        }
+        var actorId = contexts[0].ActorAccountId;
+        var actor = actorId == Guid.Empty ? null : await accounts.FindByIdAsync(actorId, cancellationToken);
+        var results = new List<BusinessBatchAuthorizationResult>(contexts.Count);
+        foreach (var context in contexts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var decision = await EvaluateAsync(context, actor, null, cancellationToken);
+            if (!decision.Allowed)
+                await securityEvents.WriteAsync(new SecurityEvent(actor?.Id, SecurityEventAction.BusinessReadDenied,
+                    SecurityEventOutcome.Denied, clock.UtcNow.ToUniversalTime())
+                {
+                    TargetType = context.TargetType,
+                    TargetId = context.BusinessId?.ToString("D"),
+                    AuthorizationBasis = decision.AuthorizationBasis,
+                    Reason = decision.ReasonCode.ToString(),
+                    CoverageId = decision.CoverageId,
+                }, cancellationToken);
+            results.Add(new(context.BusinessId, decision));
+        }
+        return results;
+    }
+
     public async Task<AuthorizationDecision> AuthorizeAsync(
         BusinessAuthorizationContext context,
         CancellationToken cancellationToken)

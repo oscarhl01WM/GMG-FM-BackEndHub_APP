@@ -1,6 +1,7 @@
 # Backend (.NET)
 **/bin/
 **/obj/
+**/packages/
 **/TestResults/
 **/artifacts/
 *.user
@@ -21,6 +22,8 @@ Thumbs.db
 
 # Local certificates and secrets
 /.env*
+**/.env*
+*.log
 *.pfx
 *.p12
 secrets.json

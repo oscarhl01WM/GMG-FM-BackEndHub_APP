@@ -29,6 +29,7 @@ using Hub.Repositories.RouteAssignments;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -56,6 +57,15 @@ builder.Services.AddScoped<StudentRepository>();
 builder.Services.AddScoped<IStudentIdentityRepository>(services => services.GetRequiredService<StudentRepository>());
 builder.Services.AddScoped<IStudentIdentityLookup>(services => services.GetRequiredService<StudentRepository>());
 builder.Services.AddScoped<IStudentDirectoryRepository>(services => services.GetRequiredService<StudentRepository>());
+builder.Services.AddScoped<IStudentCacheRepository, StudentCacheRepository>();
+builder.Services.AddScoped<IStudentOwnerAccountResolver, StudentOwnerAccountResolver>();
+builder.Services.AddScoped<StudentBusinessAuthorizationContextResolver>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddOptions<StudentCacheOptions>().Bind(builder.Configuration.GetSection("StudentCache"))
+    .Validate(options => options.IsValid(), "Configuración de caché inválida.").ValidateOnStart();
+builder.Services.AddSingleton(services => new StudentCrmRateLimiter(services.GetRequiredService<TimeProvider>(),
+    TimeSpan.FromMilliseconds(services.GetRequiredService<IOptions<StudentCacheOptions>>().Value.RequestSpacingMilliseconds)));
+builder.Services.AddTransient<StudentCrmRateLimitHandler>();
 builder.Services.AddScoped<SyncStudentIdentityService>();
 builder.Services.AddScoped<IActivityTypeRepository, ActivityTypeRepository>();
 builder.Services.AddScoped<CreateActivityTypeService>();
@@ -90,15 +100,29 @@ builder.Services.AddScoped<ManualRouteLinkService>();
 builder.Services.AddScoped<ManualRouteLinkCandidatePolicy>();
 builder.Services.AddScoped<IManualRouteLinkCandidatesQuery, SqlManualRouteLinkCandidatesQuery>();
 builder.Services.AddScoped<IStudentRouteQuery, SqlStudentRouteQuery>();
-builder.Services.AddScoped<RouteSelectionSource>();
+// La selección de rutas conserva su lectura CRM; el directorio ordinario utiliza la caché.
+builder.Services.AddScoped(services => new RouteSelectionSource(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<HubSpotProfileClient>(),
+    services.GetRequiredService<HubSpotProfileClient>(), services.GetRequiredService<BusinessAuthorizationService>()));
 builder.Services.AddScoped<IRouteSelectionSource>(services => services.GetRequiredService<RouteSelectionSource>());
 builder.Services.AddScoped<IRouteSelectionStore, RouteAssignmentSelectionRepository>();
 builder.Services.AddScoped<RouteAssignmentSelectionService>();
-builder.Services.AddScoped<RouteAssignmentReviewService>();
+builder.Services.AddScoped(services => new RouteAssignmentReviewService(
+    services.GetRequiredService<IRouteSelectionStore>(), services.GetRequiredService<IRoutePreviewRepository>(),
+    services.GetRequiredService<IRouteStore>(), services.GetRequiredService<IRouteAssignmentVersionSource>(),
+    services.GetRequiredService<IRouteAssignmentCatalogSource>(), services.GetRequiredService<IExistingActivityAssignmentSource>(),
+    services.GetRequiredService<IActivityCatalogRepository>(), services.GetServices<IAssignmentBusinessContextSource>(),
+    services.GetRequiredService<IStudentRouteQuery>(), services.GetRequiredService<IStudentDirectoryRepository>(),
+    services.GetRequiredService<HubSpotProfileClient>(), services.GetRequiredService<IRouteAssignmentPreviewAuthorizer>(),
+    services.GetRequiredService<BusinessAuthorizationService>(), services.GetRequiredService<RouteMatchingService>(),
+    services.GetRequiredService<IClock>()));
 builder.Services.AddScoped<IRouteAssignmentPreviewAuthorizer, RouteAssignmentPreviewAuthorizer>();
 builder.Services.AddScoped<IAssignmentOwnerLookup, AssignmentOwnerLookup>();
 // La fuente concreta queda disponible para validación; no se publica como proveedor CRM hasta validar su operación real.
-builder.Services.AddScoped<AssignmentBusinessContextSource>();
+builder.Services.AddScoped(services => new AssignmentBusinessContextSource(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<HubSpotProfileClient>(),
+    services.GetRequiredService<HubSpotProfileClient>(), services.GetRequiredService<IAssignmentOwnerLookup>(),
+    services.GetRequiredService<BusinessAuthorizationService>()));
 if (builder.Configuration.GetValue<bool>("RouteAssignments:EnableValidatedBusinessSource"))
     builder.Services.AddScoped<IAssignmentBusinessContextSource>(services => services.GetRequiredService<AssignmentBusinessContextSource>());
 builder.Services.AddScoped<IRouteAssignmentConfirmationExecutor, SqlRouteAssignmentConfirmationExecutor>();
@@ -119,9 +143,11 @@ builder.Services.AddScoped<IActivityTypePropertyReader>(services => new HubSpotP
 builder.Services.AddHttpClient("HubSpotProfiles", (services, client) =>
 {
     client.BaseAddress = new Uri("https://api.hubapi.com/");
+    client.Timeout = TimeSpan.FromSeconds(services.GetRequiredService<IOptions<StudentCacheOptions>>().Value.RequestTimeoutSeconds);
     var serviceKey = services.GetRequiredService<IConfiguration>()["HubSpot:ServiceKey"];
     if (!string.IsNullOrWhiteSpace(serviceKey)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", serviceKey);
-}).RemoveAllLoggers();
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .AddHttpMessageHandler<StudentCrmRateLimitHandler>().RemoveAllLoggers();
 builder.Services.AddHttpClient("HubSpotSync", (services, client) =>
 {
     client.BaseAddress = new Uri("https://api.hubapi.com/");
@@ -131,11 +157,33 @@ builder.Services.AddHttpClient("HubSpotSync", (services, client) =>
 builder.Services.AddScoped(services => new HubSpotProfileClient(
     services.GetRequiredService<IHttpClientFactory>().CreateClient("HubSpotProfiles"),
     pipelineId: services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"]));
-builder.Services.AddScoped<IStudentProfileReader>(services => services.GetRequiredService<HubSpotProfileClient>());
-builder.Services.AddScoped<IStudentStateReader>(services => services.GetRequiredService<HubSpotProfileClient>());
-builder.Services.AddScoped<IStudentOwnerLookup>(services => new HubSpotOwnerLookupClient(
+builder.Services.AddScoped<IStudentCrmBatchReader>(services => services.GetRequiredService<HubSpotProfileClient>());
+builder.Services.AddScoped<HubSpotOwnerLookupClient>(services => new HubSpotOwnerLookupClient(
     services.GetRequiredService<IHttpClientFactory>().CreateClient("HubSpotProfiles")));
-builder.Services.AddScoped<StudentDirectoryService>();
+builder.Services.AddScoped<IStudentCrmOwnerReader>(services => services.GetRequiredService<HubSpotOwnerLookupClient>());
+builder.Services.AddScoped(services =>
+{
+    var options = services.GetRequiredService<IOptions<StudentCacheOptions>>().Value;
+    return new StudentCacheService(services.GetRequiredService<IStudentCacheRepository>(), services.GetRequiredService<TimeProvider>(),
+        TimeSpan.FromHours(options.IntervalHours), options.QueueCapacity);
+});
+builder.Services.AddScoped(services => new StudentCacheRefreshEngine(services.GetRequiredService<IStudentCacheRepository>(),
+    services.GetRequiredService<IStudentCrmBatchReader>(), services.GetRequiredService<IStudentCrmOwnerReader>(),
+    services.GetRequiredService<TimeProvider>(), services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"] ?? ""));
+builder.Services.AddScoped(services => new StudentCacheWorkRunner(services.GetRequiredService<IStudentCacheRepository>(),
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheRefreshEngine>(),
+    services.GetRequiredService<IStudentCrmOwnerReader>(), services.GetRequiredService<TimeProvider>(),
+    services.GetRequiredService<IOptions<StudentCacheOptions>>().Value.BatchSize));
+builder.Services.AddScoped<IStudentDirectoryService, CachedStudentDirectoryService>();
+builder.Services.AddScoped(services =>
+{
+    var options = services.GetRequiredService<IOptions<StudentCacheOptions>>().Value;
+    return new StudentDirectProfileReadService(services.GetRequiredService<IUserAccountRepository>(),
+        services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<IStudentCacheRepository>(),
+        services.GetRequiredService<StudentCacheRefreshEngine>(), services.GetRequiredService<IStudentDirectoryService>(),
+        services.GetRequiredService<StudentCrmRateLimiter>(), TimeSpan.FromSeconds(options.LeaseSeconds), TimeSpan.FromSeconds(options.DirectReadTimeoutSeconds));
+});
+builder.Services.AddHostedService<StudentCacheProcessor>();
 if (builder.Environment.IsDevelopment())
 {
     builder.Services.AddSingleton<ILocalPreviewProcess, LocalHubSpotPreview>();
