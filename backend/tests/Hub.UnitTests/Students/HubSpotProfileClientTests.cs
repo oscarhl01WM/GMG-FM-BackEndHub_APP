@@ -115,6 +115,24 @@ public sealed class HubSpotProfileClientTests
     }
 
     [Fact]
+    public async Task SelectionReadsNameAndEmailWithoutIdentificationOrPhone()
+    {
+        var handler = new FakeHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/crm/v3/objects/contacts/contact-a" => Json("{\"id\":\"contact-a\",\"properties\":{\"firstname\":\"Ana\",\"lastname\":\"Prueba\",\"email\":\"ana@example.test\"}}"),
+            "/crm/v3/objects/deals/deal-a" => Json("{\"id\":\"deal-a\",\"properties\":{\"especialidad_tecnico\":null,\"especialidad\":\"Área\",\"coordinador_a_cargo\":null}}"),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound)
+        });
+        var profile = await CreateClient(handler).ReadSelectionAsync("deal-a", "contact-a", default);
+        Assert.Equal("ana@example.test", profile.Email);
+        Assert.Null(profile.Phone);
+        Assert.Null(profile.Identification);
+        Assert.Contains(handler.Paths, path => Uri.UnescapeDataString(path) ==
+            "/crm/v3/objects/contacts/contact-a?properties=firstname,lastname,email");
+        Assert.DoesNotContain(handler.Paths, path => path.Contains("telefono_celular") || path.Contains("cedula"));
+    }
+
+    [Fact]
     public async Task DirectoryRejectsMissingRequiredContactProperty()
     {
         var handler = new FakeHandler(request => request.RequestUri!.AbsolutePath switch

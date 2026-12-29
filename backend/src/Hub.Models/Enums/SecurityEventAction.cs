@@ -18,4 +18,7 @@ public enum SecurityEventAction
     CoverageCreated,
     CoverageDatesChanged,
     CoverageRevoked,
+    RouteVersionEdited,
+    RouteActivityLinked,
+    RouteActivityUnlinked,
 }

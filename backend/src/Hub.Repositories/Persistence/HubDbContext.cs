@@ -31,9 +31,30 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<RouteVersionActivity> RouteVersionActivities => Set<RouteVersionActivity>();
     public DbSet<RouteVersionRequirement> RouteVersionRequirements => Set<RouteVersionRequirement>();
     public DbSet<RouteNameReservation> RouteNameReservations => Set<RouteNameReservation>();
+    public DbSet<RouteAssignmentRow> RouteAssignments => Set<RouteAssignmentRow>();
+    public DbSet<ActivityAssignmentRow> ActivityAssignments => Set<ActivityAssignmentRow>();
+    public DbSet<RouteUnitLinkRow> RouteUnitLinks => Set<RouteUnitLinkRow>();
+    public DbSet<RouteActivityExclusionRow> RouteActivityExclusions => Set<RouteActivityExclusionRow>();
+    public DbSet<RoutePreviewRow> RoutePreviews => Set<RoutePreviewRow>();
+    public DbSet<RoutePreviewBusinessRow> RoutePreviewBusinesses => Set<RoutePreviewBusinessRow>();
+    public DbSet<RouteAssignmentOperationRow> RouteAssignmentOperations => Set<RouteAssignmentOperationRow>();
+    public DbSet<RouteAssignmentOperationItemRow> RouteAssignmentOperationItems => Set<RouteAssignmentOperationItemRow>();
+    public DbSet<RouteSelectionRow> RouteSelections => Set<RouteSelectionRow>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var selection = modelBuilder.Entity<RouteSelectionRow>();
+        selection.ToTable("ROUTE_ASSIGNMENT_SELECTION", table =>
+        {
+            table.HasCheckConstraint("CK_ROUTE_SELECTION_Manual_Json", "ISJSON([ManualJson]) = 1");
+            table.HasCheckConstraint("CK_ROUTE_SELECTION_Filtered_Json", "ISJSON([FilteredJson]) = 1");
+            table.HasCheckConstraint("CK_ROUTE_SELECTION_Excluded_Json", "ISJSON([ExcludedJson]) = 1");
+        });
+        selection.HasKey(x => x.Id);
+        selection.HasIndex(x => new { x.ActorId, x.Id });
+        selection.Property(x => x.Revision).IsConcurrencyToken();
+        selection.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
+
         var route = modelBuilder.Entity<Route>();
         route.ToTable("ROUTE");
         route.HasKey(x => x.Id);
@@ -54,6 +75,7 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         var routeActivity = modelBuilder.Entity<RouteVersionActivity>();
         routeActivity.ToTable("ROUTE_VERSION_ACTIVITY", table => table.HasCheckConstraint("CK_ROUTE_VERSION_ACTIVITY_Position", "[Position] > 0"));
         routeActivity.HasKey(x => x.Id);
+        routeActivity.HasAlternateKey(x => new { x.Id, x.RouteVersionId, x.ActivityId });
         routeActivity.HasOne<RouteVersion>().WithMany().HasForeignKey(x => x.RouteVersionId).OnDelete(DeleteBehavior.Restrict);
         routeActivity.HasOne<CatalogActivity>().WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
         routeActivity.HasIndex(x => new { x.RouteVersionId, x.Position }).IsUnique();
@@ -61,6 +83,7 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         var routeRequirement = modelBuilder.Entity<RouteVersionRequirement>();
         routeRequirement.ToTable("ROUTE_VERSION_REQUIREMENT", table => table.HasCheckConstraint("CK_ROUTE_VERSION_REQUIREMENT_Position", "[Position] > 0"));
         routeRequirement.HasKey(x => x.Id);
+        routeRequirement.HasAlternateKey(x => new { x.Id, x.RouteVersionId, x.ActivityTypeId });
         routeRequirement.HasOne<RouteVersion>().WithMany().HasForeignKey(x => x.RouteVersionId).OnDelete(DeleteBehavior.Restrict);
         routeRequirement.HasOne<ActivityType>().WithMany().HasForeignKey(x => x.ActivityTypeId).OnDelete(DeleteBehavior.Restrict);
         routeRequirement.HasIndex(x => new { x.RouteVersionId, x.Position }).IsUnique();
@@ -100,6 +123,7 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
             table.HasCheckConstraint("CK_CATALOG_ACTIVITY_Criteria_Json", "ISJSON([Criteria]) = 1");
         });
         catalog.HasKey(x => x.Id);
+        catalog.HasAlternateKey(x => new { x.Id, x.TypeId });
         catalog.Property(x => x.SourceValue).IsRequired();
         catalog.Property(x => x.SourceValueHash).HasColumnType("binary(32)").IsRequired();
         catalog.Property(x => x.Name).IsRequired();
@@ -179,6 +203,9 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         student.Property(x => x.AssociationGeneration).HasDefaultValue(0L);
         student.HasIndex(x => x.HubspotDealId).IsUnique().HasDatabaseName("UX_STUDENT_HubspotDealId");
 
+        ConfigureRouteAssignments(modelBuilder);
+        ConfigureRouteAssignmentWorkflow(modelBuilder);
+
         var cache = modelBuilder.Entity<StudentCrmCacheRecord>();
         cache.ToTable("STUDENT_CRM_CACHE");
         cache.HasKey(x => x.StudentId);
@@ -230,5 +257,108 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         run.ToTable("STUDENT_SYNC_RUN");
         run.HasKey(x => x.Id);
         run.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
+    }
+
+    private static void ConfigureRouteAssignmentWorkflow(ModelBuilder modelBuilder)
+    {
+        var preview = modelBuilder.Entity<RoutePreviewRow>();
+        preview.ToTable("ROUTE_ASSIGNMENT_PREVIEW");
+        preview.HasKey(x => x.Id);
+        preview.HasAlternateKey(x => new { x.Id, x.ActorId });
+        preview.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
+        preview.HasOne<RouteVersion>().WithMany().HasForeignKey(x => x.RouteVersionId).OnDelete(DeleteBehavior.Restrict);
+
+        var business = modelBuilder.Entity<RoutePreviewBusinessRow>();
+        business.ToTable("ROUTE_ASSIGNMENT_PREVIEW_BUSINESS", table =>
+            table.HasCheckConstraint("CK_ROUTE_PREVIEW_BUSINESS_Json", "ISJSON([DraftJson]) = 1"));
+        business.HasKey(x => new { x.PreviewId, x.StudentId });
+        business.Property(x => x.DraftJson).IsRequired();
+        business.Property(x => x.OmissionCode).HasMaxLength(80);
+        business.HasOne<RoutePreviewRow>().WithMany().HasForeignKey(x => x.PreviewId).OnDelete(DeleteBehavior.Restrict);
+        business.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
+
+        var operation = modelBuilder.Entity<RouteAssignmentOperationRow>();
+        operation.ToTable("ROUTE_ASSIGNMENT_OPERATION", table =>
+            table.HasCheckConstraint("CK_ROUTE_ASSIGNMENT_OPERATION_Status", "[Status] IN (0, 1)"));
+        operation.HasKey(x => x.Id);
+        operation.HasAlternateKey(x => new { x.Id, x.PreviewId });
+        operation.Property(x => x.KeyHash).HasColumnType("binary(32)").IsRequired();
+        operation.Property(x => x.IdempotencyKey).IsRequired();
+        operation.Property(x => x.RequestFingerprint).IsRequired();
+        // El índice no es único: las colisiones se distinguen comparando la clave completa bajo el mismo bloqueo.
+        operation.HasIndex(x => new { x.ActorId, x.KeyHash }).HasDatabaseName("IX_ROUTE_OPERATION_Actor_KeyHash");
+        operation.HasOne<RoutePreviewRow>().WithMany().HasForeignKey(x => new { x.PreviewId, x.ActorId })
+            .HasPrincipalKey(x => new { x.Id, x.ActorId }).OnDelete(DeleteBehavior.Restrict);
+
+        var item = modelBuilder.Entity<RouteAssignmentOperationItemRow>();
+        item.ToTable("ROUTE_ASSIGNMENT_OPERATION_ITEM", table =>
+        {
+            table.HasCheckConstraint("CK_ROUTE_OPERATION_ITEM_Status", "[Status] IN (0, 1, 2, 3, 4)");
+            table.HasCheckConstraint("CK_ROUTE_OPERATION_ITEM_Result",
+                "([Status] = 0 AND [Code] IS NULL AND [Message] IS NULL) OR ([Status] <> 0 AND [Code] IS NOT NULL AND [Message] IS NOT NULL)");
+        });
+        item.HasKey(x => new { x.OperationId, x.StudentId });
+        item.HasOne<RouteAssignmentOperationRow>().WithMany().HasForeignKey(x => new { x.OperationId, x.PreviewId })
+            .HasPrincipalKey(x => new { x.Id, x.PreviewId }).OnDelete(DeleteBehavior.Restrict);
+        item.HasOne<RoutePreviewBusinessRow>().WithMany().HasForeignKey(x => new { x.PreviewId, x.StudentId })
+            .OnDelete(DeleteBehavior.Restrict);
+    }
+
+    private static void ConfigureRouteAssignments(ModelBuilder modelBuilder)
+    {
+        var routeAssignment = modelBuilder.Entity<RouteAssignmentRow>();
+        routeAssignment.ToTable("ROUTE_ASSIGNMENT", table =>
+            table.HasCheckConstraint("CK_ROUTE_ASSIGNMENT_Status", "[Status] IN (0, 1)"));
+        routeAssignment.HasKey(x => x.Id);
+        routeAssignment.HasAlternateKey(x => new { x.Id, x.StudentId, x.RouteVersionId });
+        routeAssignment.HasIndex(x => x.StudentId).IsUnique().HasFilter("[Status] = 0")
+            .HasDatabaseName("UX_ROUTE_ASSIGNMENT_ActiveStudent");
+        routeAssignment.Property(x => x.Version).IsRowVersion();
+        routeAssignment.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
+        routeAssignment.HasOne<RouteVersion>().WithMany().HasForeignKey(x => x.RouteVersionId).OnDelete(DeleteBehavior.Restrict);
+        routeAssignment.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var activityAssignment = modelBuilder.Entity<ActivityAssignmentRow>();
+        activityAssignment.ToTable("ACTIVITY_ASSIGNMENT", table =>
+        {
+            table.HasCheckConstraint("CK_ACTIVITY_ASSIGNMENT_Status", "[Status] IN (0, 1)");
+            table.HasCheckConstraint("CK_ACTIVITY_ASSIGNMENT_Criterion_Json", "ISJSON([CriterionSnapshot]) = 1");
+            table.HasCheckConstraint("CK_ACTIVITY_ASSIGNMENT_Template_Json", "ISJSON([TemplateSnapshot]) = 1");
+        });
+        activityAssignment.HasKey(x => x.Id);
+        activityAssignment.HasAlternateKey(x => new { x.Id, x.StudentId, x.ActivityId, x.TypeId });
+        activityAssignment.HasIndex(x => new { x.StudentId, x.ActivityId }).IsUnique().HasFilter("[Status] = 0")
+            .HasDatabaseName("UX_ACTIVITY_ASSIGNMENT_ActiveStudentActivity");
+        activityAssignment.Property(x => x.CriterionSnapshot).IsRequired();
+        activityAssignment.Property(x => x.TemplateSnapshot).IsRequired();
+        activityAssignment.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
+        activityAssignment.HasOne<CatalogActivity>().WithMany().HasForeignKey(x => new { x.ActivityId, x.TypeId })
+            .HasPrincipalKey(x => new { x.Id, x.TypeId }).OnDelete(DeleteBehavior.Restrict);
+        activityAssignment.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.AssignedByUserId).OnDelete(DeleteBehavior.Restrict);
+
+        var link = modelBuilder.Entity<RouteUnitLinkRow>();
+        link.ToTable("ROUTE_UNIT_LINK", table => table.HasCheckConstraint("CK_ROUTE_UNIT_LINK_Unit",
+            "([ConcreteUnitId] IS NOT NULL AND [RequirementUnitId] IS NULL) OR ([ConcreteUnitId] IS NULL AND [RequirementUnitId] IS NOT NULL)"));
+        link.HasKey(x => x.Id);
+        link.HasIndex(x => new { x.RouteAssignmentId, x.ActivityAssignmentId }).IsUnique();
+        link.HasIndex(x => new { x.RouteAssignmentId, x.ConcreteUnitId }).IsUnique()
+            .HasFilter("[ConcreteUnitId] IS NOT NULL");
+        link.HasIndex(x => new { x.RouteAssignmentId, x.RequirementUnitId }).IsUnique()
+            .HasFilter("[RequirementUnitId] IS NOT NULL");
+        link.HasOne<RouteAssignmentRow>().WithMany().HasForeignKey(x => new { x.RouteAssignmentId, x.StudentId, x.RouteVersionId })
+            .HasPrincipalKey(x => new { x.Id, x.StudentId, x.RouteVersionId }).OnDelete(DeleteBehavior.Restrict);
+        link.HasOne<ActivityAssignmentRow>().WithMany().HasForeignKey(x => new { x.ActivityAssignmentId, x.StudentId, x.ActivityId, x.TypeId })
+            .HasPrincipalKey(x => new { x.Id, x.StudentId, x.ActivityId, x.TypeId }).OnDelete(DeleteBehavior.Restrict);
+        link.HasOne<RouteVersionActivity>().WithMany().HasForeignKey(x => new { x.ConcreteUnitId, x.RouteVersionId, x.ActivityId })
+            .HasPrincipalKey(x => new { Id = (Guid?)x.Id, x.RouteVersionId, x.ActivityId }).OnDelete(DeleteBehavior.Restrict);
+        link.HasOne<RouteVersionRequirement>().WithMany().HasForeignKey(x => new { x.RequirementUnitId, x.RouteVersionId, x.TypeId })
+            .HasPrincipalKey(x => new { Id = (Guid?)x.Id, x.RouteVersionId, TypeId = x.ActivityTypeId }).OnDelete(DeleteBehavior.Restrict);
+
+        var exclusion = modelBuilder.Entity<RouteActivityExclusionRow>();
+        exclusion.ToTable("ROUTE_ACTIVITY_EXCLUSION");
+        exclusion.HasKey(x => new { x.RouteAssignmentId, x.ActivityId });
+        exclusion.HasOne<RouteAssignmentRow>().WithMany().HasForeignKey(x => x.RouteAssignmentId).OnDelete(DeleteBehavior.Restrict);
+        exclusion.HasOne<CatalogActivity>().WithMany().HasForeignKey(x => x.ActivityId).OnDelete(DeleteBehavior.Restrict);
+        exclusion.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
     }
 }

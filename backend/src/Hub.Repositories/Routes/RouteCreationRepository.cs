@@ -1,6 +1,8 @@
 using System.Data;
 using Hub.Business.Routes;
 using Hub.Models.Routes;
+using Hub.Models.Identity;
+using Hub.Models.Enums;
 using Hub.Repositories.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -8,7 +10,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace Hub.Repositories.Routes;
 
 /// <summary>Persiste versiones sin consultar ni modificar asignaciones.</summary>
-public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
+public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore, IRouteVersionEditor
 {
     public async Task<IReadOnlyList<RouteTypeOption>> GetTypesAsync(CancellationToken cancellationToken) =>
         await db.ActivityTypes.AsNoTracking().OrderBy(x => x.Name)
@@ -44,8 +46,7 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
         var available = source.Activities.Where(x => x.AvailableForSelection).ToArray();
         var omitted = source.Activities.Where(x => !x.AvailableForSelection)
             .Select(x => new OmittedRouteActivity(x.ActivityId, x.Name)).ToArray();
-        var conflicts = available.GroupBy(x => x.ActivityId)
-            .Where(x => x.Count() > 1 && !x.First().IsPlaceholder).Select(x => x.Key).ToArray();
+        var conflicts = RouteInputRules.FindDuplicateActivityIds(available.Select(x => x.ActivityId));
         return new(source, available, source.Requirements, omitted, conflicts);
     }
 
@@ -56,7 +57,7 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
         if (selections.Error is not null) return new(selections.Error);
         if (selections.Activities.Any(x => !x.AvailableForSelection)) return new("selection_unavailable");
         if (input.Requirements!.Any(x => !selections.Types[x.TypeId])) return new("requirement_not_allowed");
-        if (HasForbiddenRepetition(input.Activities!, selections)) return new("repetition_not_allowed");
+        if (RouteInputRules.FindDuplicateActivityIds(input.Activities!.Select(x => x.ActivityId)).Length > 0) return new("repetition_not_allowed");
         var routeId = Guid.NewGuid();
         var key = RouteNamePolicy.ComparisonKey(input.Name!);
         if (!await ReserveNameAsync(routeId, key, cancellationToken)) return new("duplicate_name");
@@ -101,7 +102,7 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
             .Select(x => new OmittedRouteActivity(x.Id, x.Name)).ToArray();
         var kept = input.Activities!.Where(x => availableIds.Contains(x.ActivityId)).ToArray();
         if (kept.Length + input.Requirements!.Count == 0) return new("empty_after_omissions", null, omitted);
-        if (HasForbiddenRepetition(kept, selections)) return new("repetition_not_allowed");
+        if (RouteInputRules.FindDuplicateActivityIds(kept.Select(x => x.ActivityId)).Length > 0) return new("repetition_not_allowed");
         var key = RouteNamePolicy.ComparisonKey(input.Name!);
         if (!await ReserveNameAsync(source.RouteId, key, cancellationToken)) return new("duplicate_name");
         var number = await db.RouteVersions.Where(x => x.RouteId == source.RouteId).MaxAsync(x => x.VersionNumber, cancellationToken) + 1;
@@ -129,6 +130,95 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
         var saved = await FindAsync(version.Id, cancellationToken) ?? throw new InvalidOperationException("No fue posible recuperar la versión actualizada.");
         await transaction.CommitAsync(cancellationToken);
         return new("updated", saved);
+    }
+
+    public async Task<RouteWriteResult> EditAsync(Guid actorId, Guid versionId, RouteVersionEditInput input, CancellationToken cancellationToken)
+    {
+        if (actorId == Guid.Empty || versionId == Guid.Empty || input is null || input.Activities is null ||
+            input.Requirements is null || string.IsNullOrWhiteSpace(input.Version))
+            return new("invalid_input");
+        byte[] expected;
+        try { expected = Convert.FromBase64String(input.Version); }
+        catch (FormatException) { return new("invalid_input"); }
+        var activities = input.Activities.Select(x => x is null ? null! : new RouteActivityInput(x.ActivityId, x.Position, x.ElementId)).ToArray();
+        var requirements = input.Requirements.Select(x => x is null ? null! : new RouteRequirementInput(x.TypeId, x.Position, x.ElementId)).ToArray();
+        if (expected.Length != 8 || !RouteInputRules.IsValid(input.Name, activities, requirements, true)) return new("invalid_input");
+        if (RouteInputRules.FindDuplicateActivityIds(activities.Select(x => x.ActivityId)).Length > 0) return new("repetition_not_allowed");
+        if (db.ChangeTracker.HasChanges()) throw new InvalidOperationException("El contexto contiene cambios pendientes.");
+        var initial = await db.RouteVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == versionId, cancellationToken);
+        if (initial is null) return new("not_found");
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var actor = await db.Accounts.FromSqlInterpolated(
+            $"SELECT * FROM [APP_USER] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {actorId}")
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (actor is null || !actor.CanSignIn() || actor.MustChangePassword ||
+            actor.Role is not (UserRole.SuperAdmin or UserRole.Coordination)) return new("permission_denied");
+        var selections = await LockSelectionsAsync(activities, requirements, cancellationToken);
+        if (selections.Error is not null) return new(selections.Error);
+        var route = await db.Routes.FromSqlInterpolated(
+            $"SELECT * FROM [ROUTE] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {initial.RouteId}")
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        var version = await db.RouteVersions.FromSqlInterpolated(
+            $"SELECT * FROM [ROUTE_VERSION] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {versionId}")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (route is null || version is null || version.RouteId != initial.RouteId) return new("not_found");
+        if (!version.Version.SequenceEqual(expected)) return new("stale_version");
+        if (await db.RouteAssignments.AsNoTracking().AnyAsync(x => x.RouteVersionId == versionId, cancellationToken))
+            return new("version_assigned");
+
+        var oldActivities = await db.RouteVersionActivities.AsNoTracking().Where(x => x.RouteVersionId == versionId).ToListAsync(cancellationToken);
+        var oldRequirements = await db.RouteVersionRequirements.AsNoTracking().Where(x => x.RouteVersionId == versionId).ToListAsync(cancellationToken);
+        if (activities.Any(x => x.SourceElementId.HasValue && !oldActivities.Any(y => y.Id == x.SourceElementId && y.ActivityId == x.ActivityId)) ||
+            requirements.Any(x => x.SourceElementId.HasValue && !oldRequirements.Any(y => y.Id == x.SourceElementId && y.ActivityTypeId == x.TypeId)))
+            return new("invalid_input");
+        var visible = selections.Activities.Where(x => x.AvailableForSelection).Select(x => x.Id).ToHashSet();
+        if (activities.Any(x => !x.SourceElementId.HasValue && !visible.Contains(x.ActivityId))) return new("selection_unavailable");
+        if (requirements.Any(x => !x.SourceElementId.HasValue && !selections.Types[x.TypeId])) return new("requirement_not_allowed");
+
+        var oldKey = RouteNamePolicy.ComparisonKey(version.Name);
+        var newKey = RouteNamePolicy.ComparisonKey(input.Name!);
+        foreach (var key in new[] { oldKey, newKey }.Distinct(StringComparer.Ordinal)
+                     .OrderBy(x => Convert.ToHexString(RouteNamePolicy.Hash(x)), StringComparer.Ordinal))
+            await AcquireNameLockAsync(key, cancellationToken);
+        if (!await ReserveNameAsync(version.RouteId, newKey, cancellationToken)) return new("duplicate_name");
+
+        // Sin asignaciones propias, se conservan los IDs seleccionados y se reinsertan posiciones atómicamente.
+        await db.RouteVersionActivities.Where(x => x.RouteVersionId == versionId).ExecuteDeleteAsync(cancellationToken);
+        await db.RouteVersionRequirements.Where(x => x.RouteVersionId == versionId).ExecuteDeleteAsync(cancellationToken);
+        db.RouteVersionActivities.AddRange(activities.Select(x => new RouteVersionActivity(
+            x.SourceElementId ?? Guid.NewGuid(), versionId, x.ActivityId, x.Position)));
+        db.RouteVersionRequirements.AddRange(requirements.Select(x => new RouteVersionRequirement(
+            x.SourceElementId ?? Guid.NewGuid(), versionId, x.TypeId, x.Position)));
+        version.SetName(input.Name!);
+        // Un cambio solo de unidades también debe generar un token nuevo en la raíz.
+        db.Entry(version).Property(x => x.Name).IsModified = true;
+        var audit = new SecurityEvent(actorId, SecurityEventAction.RouteVersionEdited, SecurityEventOutcome.Succeeded, DateTimeOffset.UtcNow)
+        { TargetType = "RouteVersion", TargetId = versionId.ToString("D") };
+        audit.ValidateForWrite();
+        db.SecurityEvents.Add(audit);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            if (!string.Equals(oldKey, newKey, StringComparison.Ordinal))
+            {
+                var otherNames = await db.RouteVersions.AsNoTracking().Where(x => x.RouteId == version.RouteId && x.Id != versionId)
+                    .Select(x => x.Name).ToListAsync(cancellationToken);
+                if (!otherNames.Any(x => string.Equals(RouteNamePolicy.ComparisonKey(x), oldKey, StringComparison.Ordinal)))
+                {
+                    var hash = RouteNamePolicy.Hash(oldKey);
+                    var reservations = await db.RouteNameReservations.Where(x => x.RouteId == version.RouteId && x.KeyHash == hash)
+                        .ToListAsync(cancellationToken);
+                    var oldReservation = reservations.SingleOrDefault(x => string.Equals(x.ComparisonKey, oldKey, StringComparison.Ordinal))
+                        ?? throw new InvalidOperationException("No existe la reserva de nombre anterior.");
+                    db.RouteNameReservations.Remove(oldReservation);
+                    await db.SaveChangesAsync(cancellationToken);
+                }
+            }
+            var saved = await FindAsync(versionId, cancellationToken) ?? throw new InvalidOperationException("No se pudo recuperar la versión.");
+            await transaction.CommitAsync(cancellationToken);
+            return new("updated", saved);
+        }
+        catch (DbUpdateConcurrencyException) { db.ChangeTracker.Clear(); return new("stale_version"); }
     }
 
     private async Task<RouteVersionView> ToViewAsync(RouteVersion version, CancellationToken cancellationToken)
@@ -172,12 +262,6 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
         return new(current, types);
     }
 
-    private static bool HasForbiddenRepetition(IReadOnlyList<RouteActivityInput> inputs, LockedSelections selections)
-    {
-        var byId = selections.Activities.ToDictionary(x => x.Id);
-        return inputs.GroupBy(x => x.ActivityId).Any(group => group.Count() > 1 && !selections.Types[byId[group.Key].TypeId]);
-    }
-
     private void AddElements(Guid versionId, IReadOnlyList<RouteActivityInput> activities, IReadOnlyList<RouteRequirementInput> requirements)
     {
         db.RouteVersionActivities.AddRange(activities.Select(x => new RouteVersionActivity(Guid.NewGuid(), versionId, x.ActivityId, x.Position)));
@@ -187,7 +271,18 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
     private async Task<bool> ReserveNameAsync(Guid routeId, string key, CancellationToken cancellationToken)
     {
         var hash = RouteNamePolicy.Hash(key);
-        var resource = "RUT02:name:" + Convert.ToHexString(hash);
+        await AcquireNameLockAsync(key, cancellationToken);
+        var candidates = await db.RouteNameReservations.FromSqlInterpolated($"SELECT * FROM [ROUTE_NAME_RESERVATION] WHERE [KeyHash] = {hash}")
+            .AsNoTracking().ToListAsync(cancellationToken);
+        var existing = candidates.FirstOrDefault(x => string.Equals(x.ComparisonKey, key, StringComparison.Ordinal));
+        if (existing is not null) return existing.RouteId == routeId;
+        db.RouteNameReservations.Add(new RouteNameReservation(Guid.NewGuid(), routeId, key, hash));
+        return true;
+    }
+
+    private async Task AcquireNameLockAsync(string key, CancellationToken cancellationToken)
+    {
+        var resource = "RUT02:name:" + Convert.ToHexString(RouteNamePolicy.Hash(key));
         var connection = db.Database.GetDbConnection();
         await using var command = connection.CreateCommand();
         command.Transaction = db.Database.CurrentTransaction!.GetDbTransaction();
@@ -198,11 +293,5 @@ public sealed class RouteCreationRepository(HubDbContext db) : IRouteStore
         command.Parameters.Add(parameter);
         if (Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken)) < 0)
             throw new InvalidOperationException("No fue posible reservar el nombre de la ruta.");
-        var candidates = await db.RouteNameReservations.FromSqlInterpolated($"SELECT * FROM [ROUTE_NAME_RESERVATION] WHERE [KeyHash] = {hash}")
-            .AsNoTracking().ToListAsync(cancellationToken);
-        var existing = candidates.FirstOrDefault(x => string.Equals(x.ComparisonKey, key, StringComparison.Ordinal));
-        if (existing is not null) return existing.RouteId == routeId;
-        db.RouteNameReservations.Add(new RouteNameReservation(Guid.NewGuid(), routeId, key, hash));
-        return true;
     }
 }

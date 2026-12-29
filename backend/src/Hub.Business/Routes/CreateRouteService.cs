@@ -15,7 +15,7 @@ public sealed class CreateRouteService(IRouteStore store)
         if (input.Activities!.Any(x => !activityById.ContainsKey(x.ActivityId))) return new("selection_unavailable");
         if (input.Requirements!.Any(x => !typeById.ContainsKey(x.TypeId))) return new("invalid_input");
         if (input.Requirements!.Any(x => !typeById[x.TypeId].IsPlaceholder)) return new("requirement_not_allowed");
-        if (input.Activities!.GroupBy(x => x.ActivityId).Any(x => x.Count() > 1 && !activityById[x.Key].IsPlaceholder))
+        if (RouteInputRules.FindDuplicateActivityIds(input.Activities!.Select(x => x.ActivityId)).Length > 0)
             return new("repetition_not_allowed");
         // El repositorio vuelve a validar bajo bloqueo antes de confirmar.
         return await store.CreateAsync(actorId, input, cancellationToken);
@@ -25,6 +25,10 @@ public sealed class CreateRouteService(IRouteStore store)
 /// <summary>Comprobaciones comunes de entrada; no sustituyen la verificación transaccional.</summary>
 public static class RouteInputRules
 {
+    /// <summary>Identifica actividades repetidas sin depender de la configuración de su tipo.</summary>
+    public static Guid[] FindDuplicateActivityIds(IEnumerable<Guid> activityIds) =>
+        activityIds.GroupBy(id => id).Where(group => group.Count() > 1).Select(group => group.Key).ToArray();
+
     public static bool IsValid(string? name, IReadOnlyList<RouteActivityInput>? activities,
         IReadOnlyList<RouteRequirementInput>? requirements, bool allowSourceElements)
     {

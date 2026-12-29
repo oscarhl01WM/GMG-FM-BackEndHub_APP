@@ -15,6 +15,7 @@ using Hub.Business.PasswordRecovery;
 using Hub.Business.Users;
 using Hub.Business.Students;
 using Hub.Business.Routes;
+using Hub.Business.RouteAssignments;
 using Hub.Models.Identity;
 using Hub.Models.Enums;
 using Hub.Repositories.Identity;
@@ -24,6 +25,7 @@ using Hub.Repositories.Coverages;
 using Hub.Repositories.Persistence;
 using Hub.Repositories.Students;
 using Hub.Repositories.Routes;
+using Hub.Repositories.RouteAssignments;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -43,6 +45,7 @@ builder.Services.AddDbContext<HubDbContext>((services, options) =>
 });
 builder.Services.AddScoped<IUserAccountRepository, UserAccountRepository>();
 builder.Services.AddScoped<ISecurityEventRepository, SecurityEventRepository>();
+builder.Services.AddScoped<ITransactionalSecurityEventWriter, TransactionalSecurityEventWriter>();
 builder.Services.AddScoped<ICoverageAuthorizationReader, CoverageAuthorizationReader>();
 builder.Services.AddScoped<ICoverageRepository, CoverageRepository>();
 builder.Services.AddScoped<ICoverageUnitOfWork, CoverageUnitOfWork>();
@@ -78,6 +81,53 @@ builder.Services.AddScoped<CreateRouteService>();
 builder.Services.AddScoped<RouteQueryService>();
 builder.Services.AddScoped<RouteStatusService>();
 builder.Services.AddScoped<CopyRouteVersionService>();
+builder.Services.AddScoped<IRouteAssignmentVersionSource, RouteVersionSource>();
+builder.Services.AddScoped<IRouteAssignmentCatalogSource, AssignmentCatalogSource>();
+builder.Services.AddScoped<IRouteVersionLock, SqlRouteVersionLock>();
+builder.Services.AddScoped<IExistingActivityAssignmentSource, ExistingActivityAssignmentSource>();
+builder.Services.AddScoped<IRouteAssignmentRepository, RouteAssignmentRepository>();
+builder.Services.AddScoped<IRoutePreviewRepository, RoutePreviewRepository>();
+builder.Services.AddScoped<IRouteAssignmentOperationRepository, RouteAssignmentOperationRepository>();
+builder.Services.AddScoped<IBatchRouteOperationStarter, SqlBatchRouteOperationStarter>();
+builder.Services.AddScoped<IBatchRouteAssignmentProcessor, SqlBatchRouteAssignmentProcessor>();
+builder.Services.AddScoped<BatchRouteAssignmentService>();
+builder.Services.AddScoped<IRouteAssignmentOperationQuery, SqlRouteAssignmentOperationQuery>();
+builder.Services.AddScoped<IRouteAssignmentConfirmationGateway, RouteAssignmentConfirmationGateway>();
+builder.Services.AddScoped<IRouteAssignmentMutationAuthorizer, SqlRouteAssignmentMutationAuthorizer>();
+builder.Services.AddScoped<IManualRouteLinkRepository, ManualRouteLinkRepository>();
+builder.Services.AddScoped<ManualRouteLinkService>();
+builder.Services.AddScoped<ManualRouteLinkCandidatePolicy>();
+builder.Services.AddScoped<IManualRouteLinkCandidatesQuery, SqlManualRouteLinkCandidatesQuery>();
+builder.Services.AddScoped<IStudentRouteQuery, SqlStudentRouteQuery>();
+builder.Services.AddScoped(services => new RouteSelectionSource(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<BusinessAuthorizationService>()));
+builder.Services.AddScoped<IRouteSelectionSource>(services => services.GetRequiredService<RouteSelectionSource>());
+builder.Services.AddScoped<IRouteSelectionStore, RouteAssignmentSelectionRepository>();
+builder.Services.AddScoped<RouteAssignmentSelectionService>();
+builder.Services.AddScoped(services => new RouteAssignmentReviewService(
+    services.GetRequiredService<IRouteSelectionStore>(), services.GetRequiredService<IRoutePreviewRepository>(),
+    services.GetRequiredService<IRouteStore>(), services.GetRequiredService<IRouteAssignmentVersionSource>(),
+    services.GetRequiredService<IRouteAssignmentCatalogSource>(), services.GetRequiredService<IExistingActivityAssignmentSource>(),
+    services.GetRequiredService<IActivityCatalogRepository>(), services.GetServices<IAssignmentBusinessContextSource>(),
+    services.GetRequiredService<IStudentRouteQuery>(), services.GetRequiredService<IStudentDirectoryRepository>(),
+    services.GetRequiredService<StudentCacheService>(), services.GetRequiredService<IRouteAssignmentPreviewAuthorizer>(),
+    services.GetRequiredService<BusinessAuthorizationService>(), services.GetRequiredService<RouteMatchingService>(),
+    services.GetRequiredService<IClock>()));
+builder.Services.AddScoped<IRouteAssignmentPreviewAuthorizer, RouteAssignmentPreviewAuthorizer>();
+builder.Services.AddScoped<IAssignmentOwnerLookup, AssignmentOwnerLookup>();
+builder.Services.AddScoped(services => new AssignmentBusinessContextSource(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<IAssignmentOwnerLookup>(),
+    services.GetRequiredService<BusinessAuthorizationService>()));
+builder.Services.AddScoped<IAssignmentBusinessContextSource>(services => services.GetRequiredService<AssignmentBusinessContextSource>());
+builder.Services.AddScoped<IRouteAssignmentConfirmationExecutor, SqlRouteAssignmentConfirmationExecutor>();
+builder.Services.AddScoped<RouteMatchingService>();
+builder.Services.AddScoped<RouteConfirmationValidator>();
+builder.Services.AddScoped<RouteConfirmationPlanBuilder>();
+builder.Services.AddScoped<ActivityAssignmentSnapshotFactory>();
+builder.Services.AddScoped<IRouteVersionEditor, RouteCreationRepository>();
+builder.Services.AddScoped<RouteVersionEditingService>();
 builder.Services.AddHttpClient("HubSpotActivityProperties", (services, client) =>
 {
     client.BaseAddress = new Uri("https://api.hubapi.com/");

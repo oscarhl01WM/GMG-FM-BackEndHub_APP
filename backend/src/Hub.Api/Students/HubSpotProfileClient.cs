@@ -161,17 +161,20 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
     }
 
     public Task<StudentProfile> ReadDirectoryAsync(string hubspotDealId, string hubspotContactId,
-        CancellationToken cancellationToken) => ReadProfileAsync(hubspotDealId, hubspotContactId, false, cancellationToken);
+        CancellationToken cancellationToken) => ReadProfileAsync(hubspotDealId, hubspotContactId, false, false, cancellationToken);
+
+    public Task<StudentProfile> ReadSelectionAsync(string hubspotDealId, string hubspotContactId,
+        CancellationToken cancellationToken) => ReadProfileAsync(hubspotDealId, hubspotContactId, false, true, cancellationToken);
 
     public Task<StudentProfile> ReadAsync(string hubspotDealId, string hubspotContactId,
-        CancellationToken cancellationToken) => ReadProfileAsync(hubspotDealId, hubspotContactId, true, cancellationToken);
+        CancellationToken cancellationToken) => ReadProfileAsync(hubspotDealId, hubspotContactId, true, false, cancellationToken);
 
     private async Task<StudentProfile> ReadProfileAsync(string hubspotDealId, string hubspotContactId,
-        bool includeContactDetails, CancellationToken cancellationToken)
+        bool includeContactDetails, bool selectionOnly, CancellationToken cancellationToken)
     {
         try
         {
-            return await ReadCoreAsync(hubspotDealId, hubspotContactId, includeContactDetails, cancellationToken);
+            return await ReadCoreAsync(hubspotDealId, hubspotContactId, includeContactDetails, selectionOnly, cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -184,11 +187,11 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
     }
 
     private async Task<StudentProfile> ReadCoreAsync(string hubspotDealId, string hubspotContactId,
-        bool includeContactDetails, CancellationToken cancellationToken)
+        bool includeContactDetails, bool selectionOnly, CancellationToken cancellationToken)
     {
         var dealId = EscapeId(hubspotDealId);
         var contactId = EscapeId(hubspotContactId);
-        var contactFields = includeContactDetails ? "firstname,lastname,cedula,email,telefono_celular" : "firstname,lastname,cedula";
+        var contactFields = selectionOnly ? "firstname,lastname,email" : includeContactDetails ? "firstname,lastname,cedula,email,telefono_celular" : "firstname,lastname,cedula";
         using var contact = await GetObjectAsync($"/crm/v3/objects/contacts/{contactId}?properties={contactFields}", cancellationToken);
         using var deal = await GetObjectAsync($"/crm/v3/objects/deals/{dealId}?properties=especialidad_tecnico,especialidad,coordinador_a_cargo", cancellationToken);
         VerifyId(contact.RootElement, hubspotContactId);
@@ -197,8 +200,8 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
         var dealProperties = RequiredProperties(deal.RootElement);
         var firstName = ReadProperty(contactProperties, "firstname");
         var lastName = ReadProperty(contactProperties, "lastname");
-        var identification = ReadProperty(contactProperties, "cedula");
-        var email = includeContactDetails ? ReadProperty(contactProperties, "email") : null;
+        var identification = selectionOnly ? null : ReadProperty(contactProperties, "cedula");
+        var email = includeContactDetails || selectionOnly ? ReadProperty(contactProperties, "email") : null;
         var phone = includeContactDetails ? ReadProperty(contactProperties, "telefono_celular") : null;
         var specialty = ReadProperty(dealProperties, "especialidad_tecnico");
         if (string.IsNullOrWhiteSpace(specialty)) specialty = ReadProperty(dealProperties, "especialidad");

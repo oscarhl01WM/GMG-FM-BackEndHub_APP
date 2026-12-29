@@ -98,7 +98,7 @@ public sealed class RoutesController(IRouteStore store, CreateRouteService creat
         "not_found" => NotFound(new { code = result.Code, message = "No se encontró la versión." }),
         "duplicate_name" => Conflict(new { code = result.Code, message = "El nombre ya pertenece a otra ruta." }),
         "stale_version" => Conflict(new { code = result.Code, message = "La versión cambió. Recarga antes de continuar." }),
-        "repetition_not_allowed" => Conflict(new { code = result.Code, message = "El tipo de actividad no permite repeticiones." }),
+        "repetition_not_allowed" => Conflict(new { code = result.Code, message = "No se permiten actividades repetidas en la ruta." }),
         "requirement_not_allowed" => Conflict(new { code = result.Code, message = "El tipo de actividad no permite nuevos espacios reservados." }),
         "selection_unavailable" => Conflict(new { code = result.Code, message = "Una actividad ya no está disponible." }),
         "empty_after_omissions" => BadRequest(new { code = result.Code, message = "Agrega al menos una actividad o requisito.", omittedActivities = result.OmittedActivities ?? [] }),
