@@ -313,7 +313,7 @@ public sealed class StudentDirectoryServiceTests
             new BusinessBatchAuthorizationService(authorization));
     }
 
-    private sealed class FakeData(IReadOnlyList<StudentReference> items) : IStudentDirectoryRepository,
+    internal sealed class FakeData(IReadOnlyList<StudentReference> items) : IStudentDirectoryRepository,
         IStudentStateReader, IStudentProfileReader, IStudentOwnerLookup, IUserAccountRepository,
         ICoverageAuthorizationReader, ISecurityEventSink, IClock
     {

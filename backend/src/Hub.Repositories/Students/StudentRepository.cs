@@ -15,12 +15,12 @@ public sealed class StudentRepository(HubDbContext db) : IStudentIdentityReposit
 
     public async Task<IReadOnlyList<StudentReference>> ListAsync(CancellationToken cancellationToken) =>
         await db.Students.AsNoTracking().OrderBy(student => student.Id)
-            .Select(student => new StudentReference(student.Id, student.HubspotDealId, student.HubspotContactId))
+            .Select(student => new StudentReference(student.Id, student.HubspotDealId, student.HubspotContactId, student.AssociationGeneration))
             .ToListAsync(cancellationToken);
 
     public async Task<StudentReference?> FindAsync(Guid studentId, CancellationToken cancellationToken) =>
         await db.Students.AsNoTracking().Where(student => student.Id == studentId)
-            .Select(student => new StudentReference(student.Id, student.HubspotDealId, student.HubspotContactId))
+            .Select(student => new StudentReference(student.Id, student.HubspotDealId, student.HubspotContactId, student.AssociationGeneration))
             .SingleOrDefaultAsync(cancellationToken);
 
     public async Task<StudentIdentity?> FindByDealIdAsync(string hubspotDealId, CancellationToken cancellationToken)
@@ -91,7 +91,9 @@ public sealed class StudentRepository(HubDbContext db) : IStudentIdentityReposit
         if (string.Equals(existing.HubspotContactId, identity.HubspotContactId, StringComparison.Ordinal))
             return StudentSyncOutcome.Unchanged;
         await db.Students.Where(x => x.Id == existing.Id)
-            .ExecuteUpdateAsync(update => update.SetProperty(x => x.HubspotContactId, identity.HubspotContactId), cancellationToken);
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(x => x.HubspotContactId, identity.HubspotContactId)
+                .SetProperty(x => x.AssociationGeneration, x => x.AssociationGeneration + 1), cancellationToken);
         return StudentSyncOutcome.ContactUpdated;
     }
 
