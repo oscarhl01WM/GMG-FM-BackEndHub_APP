@@ -2,15 +2,15 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Hub.Business.Authorization;
 using Hub.Business.Students;
+using Hub.Models.Students;
 
 namespace Hub.Business.RouteAssignments;
 
 /// <summary>Obtiene el estado vigente y resuelve la coordinación local sin inferirla por nombre.</summary>
-/// <remarks>Las lecturas CRM son externas a SQL; sus cambios posteriores no quedan bloqueados por la transacción local.</remarks>
+/// <remarks>Usa la última proyección disponible; los cambios en CRM se conocen tras el refresco de la caché.</remarks>
 public sealed class AssignmentBusinessContextSource(
     IStudentDirectoryRepository students,
-    IStudentStateReader states,
-    IStudentProfileReader profiles,
+    StudentCacheService cache,
     IAssignmentOwnerLookup owners,
     BusinessAuthorizationService authorization) : IAssignmentBusinessContextSource
 {
@@ -24,7 +24,10 @@ public sealed class AssignmentBusinessContextSource(
         var student = await students.FindAsync(studentId, cancellationToken);
         if (student is null || student.Id != studentId || string.IsNullOrWhiteSpace(student.HubspotDealId) ||
             string.IsNullOrWhiteSpace(student.HubspotContactId)) return null;
-        var rawState = await states.ReadStateAsync(student.HubspotDealId, cancellationToken);
+        var cached = await cache.ReadAsync([studentId], cancellationToken, StudentCacheReadScope.Authorization);
+        if (cached.Pending || cached.Unavailable || !cached.Profiles.TryGetValue(studentId, out var profile) ||
+            !student.MatchesCache(profile) || profile.DealState != StudentCacheComponentState.Available) return null;
+        var rawState = profile.State;
         var state = rawState switch
         {
             "Activo" => BusinessLifecycleState.Active,
@@ -42,22 +45,18 @@ public sealed class AssignmentBusinessContextSource(
         var ownerLookupUnavailable = false;
         if (state == BusinessLifecycleState.Active)
         {
-            StudentProfile? profile = null;
-            try
+            ownerId = profile.CoordinatorId;
+            ownerSourceAvailable = true;
+            if (!string.IsNullOrWhiteSpace(ownerId))
             {
-                profile = await profiles.ReadDirectoryAsync(student.HubspotDealId, student.HubspotContactId, cancellationToken);
-                ownerSourceAvailable = profile is not null;
-                if (profile is null) ownerLookupUnavailable = true;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception) { ownerLookupUnavailable = true; }
-            if (profile is not null)
-            {
-                ownerId = profile.CoordinatorId;
-                ownerEmail = profile.CoordinatorEmail;
-                ownerActive = profile.CoordinatorActive;
-                if (!string.IsNullOrWhiteSpace(ownerId) && (ownerActive is null ||
-                    (ownerActive == true && string.IsNullOrWhiteSpace(ownerEmail))))
+                if (cached.Owners.TryGetValue(ownerId, out var owner) && owner.FetchedAtUtc is not null &&
+                    owner.State is StudentCacheComponentState.Available or StudentCacheComponentState.Excluded)
+                {
+                    ownerEmail = owner.Email;
+                    ownerActive = owner.Active;
+                }
+                else { ownerSourceAvailable = false; ownerLookupUnavailable = true; }
+                if (ownerActive is null || (ownerActive == true && string.IsNullOrWhiteSpace(ownerEmail)))
                     ownerLookupUnavailable = true;
                 if (ownerActive == true && !string.IsNullOrWhiteSpace(ownerId) && !string.IsNullOrWhiteSpace(ownerEmail))
                 {
@@ -75,10 +74,11 @@ public sealed class AssignmentBusinessContextSource(
         // La revisión identifica los valores observados sin guardar los datos de perfil en la operación.
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            student.Id, student.HubspotDealId, student.HubspotContactId, State = rawState,
-            ownerSourceAvailable, ownerLookupUnavailable, ownerId, ownerEmail, ownerActive, localOwner
+            student.Id, student.HubspotDealId, student.HubspotContactId, student.AssociationGeneration, State = rawState,
+            ownerSourceAvailable, ownerLookupUnavailable, ownerId, ownerEmail, ownerActive, localOwner,
+            cached.OldestAffectedAtUtc
         });
         return new AssignmentBusinessContext(student.Id, state, localOwner, Convert.ToBase64String(SHA256.HashData(bytes)),
-            localOwner.HasValue ? ownerEmail : null, ownerLookupUnavailable);
+            localOwner.HasValue ? ownerEmail : null, ownerLookupUnavailable, cached.OldestAffectedAtUtc);
     }
 }

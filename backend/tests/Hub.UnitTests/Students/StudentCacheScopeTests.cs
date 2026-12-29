@@ -1,6 +1,7 @@
 using Hub.Api.ActivityTypes;
 using Hub.Api.Controllers;
 using Hub.Business.ActivityTypes;
+using Hub.Business.RouteAssignments;
 using Hub.Business.Students;
 using Microsoft.AspNetCore.Authorization;
 using Xunit;
@@ -31,6 +32,20 @@ public sealed class StudentCacheScopeTests
         var method = typeof(StudentsController).GetMethod(nameof(StudentsController.ReadDirectly))!;
         var authorization = Assert.Single(method.GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>());
         Assert.Equal("SuperAdmin", authorization.Roles);
+    }
+
+    [Fact]
+    public void AssignmentReadersUseCacheWithoutDirectStudentCrmReaders()
+    {
+        foreach (var type in new[] { typeof(RouteSelectionSource), typeof(AssignmentBusinessContextSource), typeof(RouteAssignmentReviewService) })
+        {
+            var parameters = Assert.Single(type.GetConstructors()).GetParameters().Select(parameter => parameter.ParameterType).ToArray();
+            Assert.Contains(typeof(StudentCacheService), parameters);
+            Assert.DoesNotContain(typeof(IStudentStateReader), parameters);
+            Assert.DoesNotContain(typeof(IStudentProfileReader), parameters);
+            Assert.DoesNotContain(typeof(IStudentCrmBatchReader), parameters);
+            Assert.DoesNotContain(typeof(IStudentCrmOwnerReader), parameters);
+        }
     }
 
     private static string FindProgram()

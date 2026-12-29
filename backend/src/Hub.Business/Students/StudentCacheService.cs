@@ -6,7 +6,7 @@ public sealed record StudentCacheReadResult(IReadOnlyDictionary<Guid, StudentCrm
     bool Pending, bool Partial, bool Unavailable, DateTimeOffset? OldestAffectedAtUtc,
     IReadOnlyDictionary<string, StudentCrmOwnerCacheRecord> Owners);
 public enum StudentCacheLoadState { Available, Pending, Unavailable }
-public enum StudentCacheReadScope { Profile, Directory, Authorization }
+public enum StudentCacheReadScope { Profile, Directory, Authorization, ActiveDirectory, Contact }
 public sealed record StudentCacheOwnerResult(StudentCacheLoadState State, StudentCrmOwnerCacheRecord? Owner,
     DateTimeOffset? OldestAffectedAtUtc);
 
@@ -196,11 +196,21 @@ public sealed class StudentCacheService
 
     private static bool NeedsContact(StudentCrmCacheRecord profile, StudentCacheReadScope scope) =>
         profile.DealState == StudentCacheComponentState.Available && scope != StudentCacheReadScope.Authorization &&
-        (scope != StudentCacheReadScope.Directory || IsListedState(profile.State));
+        (scope switch
+        {
+            StudentCacheReadScope.Directory => IsListedState(profile.State),
+            StudentCacheReadScope.ActiveDirectory => profile.State == "Activo",
+            _ => true
+        });
 
     private static bool NeedsOwner(StudentCrmCacheRecord profile, StudentCacheReadScope scope) =>
-        profile.DealState == StudentCacheComponentState.Available &&
-        (scope != StudentCacheReadScope.Directory || IsListedState(profile.State));
+        profile.DealState == StudentCacheComponentState.Available && (scope switch
+        {
+            StudentCacheReadScope.Directory => IsListedState(profile.State),
+            StudentCacheReadScope.ActiveDirectory => profile.State == "Activo",
+            StudentCacheReadScope.Contact => false,
+            _ => true
+        });
 
     private static bool IsListedState(string? state) => state is "Activo" or "Egresado" or "Excluido" or "Retiro voluntario";
 

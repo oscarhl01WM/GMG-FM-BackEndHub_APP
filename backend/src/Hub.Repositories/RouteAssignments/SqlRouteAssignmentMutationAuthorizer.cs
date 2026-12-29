@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Hub.Repositories.RouteAssignments;
 
 /// <summary>Revalida cuentas y cobertura local; confirma auditoría y mutación juntas.</summary>
-/// <remarks>La revisión CRM es previa a SQL y conserva una ventana externa; no ejecutar E/S remota en la mutación.</remarks>
+/// <remarks>El contexto cacheado se obtiene antes de la transacción y conserva la ventana hasta el siguiente refresco.</remarks>
 public sealed class SqlRouteAssignmentMutationAuthorizer(
     HubDbContext db,
     BusinessAuthorizationService authorization,

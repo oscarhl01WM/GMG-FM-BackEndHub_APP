@@ -6,6 +6,7 @@ using Hub.Business.Routes;
 using Hub.Business.Students;
 using Hub.Models.Enums;
 using Hub.Models.Identity;
+using Hub.Models.Students;
 using Xunit;
 
 namespace Hub.UnitTests.RouteAssignments;
@@ -108,10 +109,57 @@ public sealed class RouteAssignmentReviewServiceTests
         Assert.Equal("excluded", second.Single(x => x.ActivityId == f.OtherActivity).Disposition);
     }
 
+    [Fact]
+    public async Task UsesCachedContactNamesInTheReview()
+    {
+        var f = new Fixture();
+        f.Cache.Store.Profiles[f.First].FirstName = "Nombre";
+        f.Cache.Store.Profiles[f.First].LastName = "Cacheado";
+        var result = await f.Service().CreateAsync(f.Request([]), default);
+        Assert.Equal("Nombre Cacheado", result.Businesses.Single(x => x.StudentId == f.First).StudentName);
+    }
+
+    [Fact]
+    public async Task MissingCachedContactOmitsOnlyThatBusiness()
+    {
+        var f = new Fixture();
+        f.Cache.Store.Profiles[f.Second].ContactState = StudentCacheComponentState.Missing;
+        f.Cache.Store.Profiles[f.Second].ContactFetchedAtUtc = null;
+        var result = await f.Service().CreateAsync(f.Request([]), default);
+        Assert.Equal(f.First, Assert.Single(result.Businesses).StudentId);
+        var omitted = Assert.Single(result.Omissions);
+        Assert.Equal(f.Second, omitted.StudentId);
+        Assert.Equal("business_unavailable", omitted.Code);
+    }
+
+    [Fact]
+    public async Task ReviewNameDoesNotDependOnAnUnavailableOwnerProjection()
+    {
+        var f = new Fixture();
+        f.Cache.Store.Profiles[f.First].CoordinatorId = "missing-owner";
+        var result = await f.Service().CreateAsync(f.Request([]), default);
+        Assert.Equal(2, result.Businesses.Count);
+        Assert.Equal("Ana Prueba", result.Businesses.Single(x => x.StudentId == f.First).StudentName);
+        Assert.Empty(f.Cache.Store.Enqueued);
+    }
+
+    [Fact]
+    public async Task OutdatedCachedContactIsReportedInReview()
+    {
+        var f = new Fixture();
+        var profile = f.Cache.Store.Profiles[f.First];
+        profile.ContactFetchedAtUtc = DateTimeOffset.UtcNow.AddHours(-25);
+        profile.ContactLastFailureAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
+        profile.ContactFailureCategory = "unavailable";
+        var result = await f.Service().CreateAsync(f.Request([]), default);
+        Assert.True(result.DataStatus!.HubspotOutdated);
+        Assert.Equal(profile.ContactFetchedAtUtc, result.DataStatus.OldestFetchedAtUtc);
+    }
+
     internal sealed class Fixture : IRouteSelectionStore, IRoutePreviewRepository, IRouteStore,
         IRouteAssignmentVersionSource, IRouteAssignmentCatalogSource, IExistingActivityAssignmentSource,
         IActivityCatalogRepository, IAssignmentBusinessContextSource, IStudentRouteQuery,
-        IStudentDirectoryRepository, IStudentProfileReader, IRouteAssignmentPreviewAuthorizer,
+        IStudentDirectoryRepository, IRouteAssignmentPreviewAuthorizer,
         IUserAccountRepository, ICoverageAuthorizationReader, ISecurityEventSink, IClock
     {
         public Guid Actor { get; } = Guid.NewGuid(); public Guid Selection { get; } = Guid.NewGuid();
@@ -125,11 +173,20 @@ public sealed class RouteAssignmentReviewServiceTests
         public bool UnknownState { get; init; } public bool ChangeContextOnSecondRead { get; init; }
         public bool WrongIdentity { get; init; } public bool MissingRevision { get; init; }
         private int secondBusinessReads;
+        public AssignmentCacheFixture Cache { get; } = new();
         public List<RoutePreviewDraft> Saved { get; } = [];
         public DateTimeOffset UtcNow => new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+        public Fixture()
+        {
+            foreach (var id in new[] { First, Second })
+            {
+                var profile = Cache.Add(new(id, "deal", "contact"));
+                profile.FirstName = "Ana"; profile.LastName = "Prueba";
+            }
+        }
         public RouteReviewRequest Request(Guid[] excluded) => new(Actor, Selection, Revision, Version, excluded);
         public RouteAssignmentReviewService Service() => new(this, this, this, this, this, this, this, [this],
-            this, this, this, this, new BusinessAuthorizationService(this, this, this, this), new RouteMatchingService(), this);
+            this, this, Cache.Service, this, new BusinessAuthorizationService(this, this, this, this), new RouteMatchingService(), this);
         public Task<RouteSelectionSnapshot?> FindForActorAsync(Guid actor, Guid id, CancellationToken token) =>
             Task.FromResult<RouteSelectionSnapshot?>(actor == Actor && id == Selection ? new(Selection, Actor, Revision, [First, Second], [], []) : null);
         public Task<bool> CreateAsync(RouteSelectionSnapshot value, CancellationToken token) => throw new NotSupportedException();
@@ -168,9 +225,6 @@ public sealed class RouteAssignmentReviewServiceTests
         Task<StudentRouteQueryResult> IStudentRouteQuery.FindAsync(Guid actor, Guid id, CancellationToken token) => Task.FromResult(new StudentRouteQueryResult("ok"));
         Task<StudentReference?> IStudentDirectoryRepository.FindAsync(Guid id, CancellationToken token) => Task.FromResult<StudentReference?>(new(id, "deal", "contact"));
         Task<IReadOnlyList<StudentReference>> IStudentDirectoryRepository.ListAsync(CancellationToken token) => throw new NotSupportedException();
-        public Task<StudentProfile> ReadDirectoryAsync(string deal, string contact, CancellationToken token) =>
-            Task.FromResult(new StudentProfile("Ana", "Prueba", null, null, null, null, null, null));
-        public Task<StudentProfile> ReadAsync(string deal, string contact, CancellationToken token) => throw new NotSupportedException();
         public Task<bool> CanReviewAsync(Guid actor, AssignmentBusinessContext context, CancellationToken token) => Task.FromResult(context.StudentId == First);
         public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken token) => Task.FromResult<UserAccount?>(id == Actor
             ? new UserAccount { Id = Actor, Email = "synthetic@example.invalid", Role = UserRole.Coordination, Status = UserAccountStatus.Active, PasswordHash = "synthetic", CreatedAtUtc = UtcNow } : null);

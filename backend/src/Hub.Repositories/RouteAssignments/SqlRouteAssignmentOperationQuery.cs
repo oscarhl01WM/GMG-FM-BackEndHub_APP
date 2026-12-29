@@ -49,7 +49,7 @@ public sealed class SqlRouteAssignmentOperationQuery(
                 batch.Items.Select(x => new RouteOperationItemView(x.StudentId, x.Status ?? "failed", x.Code, x.Message)).ToArray()));
         }
 
-        // CRM se consulta antes de adquirir bloqueos SQL. Su frescura queda sujeta al contrato de la fuente.
+        // El contexto de caché se obtiene antes de adquirir los bloqueos de la operación.
         var contexts = new List<AssignmentBusinessContext>(studentIds.Length);
         foreach (var studentId in studentIds)
         {

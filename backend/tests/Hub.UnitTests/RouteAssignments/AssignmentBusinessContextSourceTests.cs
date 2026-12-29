@@ -11,7 +11,7 @@ namespace Hub.UnitTests.RouteAssignments;
 public sealed class AssignmentBusinessContextSourceTests
 {
     [Fact]
-    public async Task ResolvesOnlyAnActiveCrmOwnerWithUniqueMatchingLocalEmail()
+    public async Task ResolvesOnlyAnActiveCachedOwnerWithUniqueMatchingLocalEmail()
     {
         var fixture = new Fixture();
         var owner = fixture.Add(UserRole.Coordination, "owner@example.invalid");
@@ -83,7 +83,7 @@ public sealed class AssignmentBusinessContextSourceTests
     }
 
     [Fact]
-    public async Task MissingCrmProfileReportsOwnerLookupUnavailable()
+    public async Task MissingCachedOwnerReportsOwnerLookupUnavailable()
     {
         var fixture = new Fixture { MissingProfile = true };
         var business = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
@@ -93,7 +93,7 @@ public sealed class AssignmentBusinessContextSourceTests
     }
 
     [Fact]
-    public async Task ChangedCrmStateProducesANewRevisionAndStopsOwnerLookup()
+    public async Task ChangedCachedStateProducesANewRevision()
     {
         var fixture = new Fixture();
         var active = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
@@ -101,7 +101,7 @@ public sealed class AssignmentBusinessContextSourceTests
         var excluded = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
         Assert.Equal(BusinessLifecycleState.Excluded, excluded!.State);
         Assert.NotEqual(active!.Revision, excluded.Revision);
-        Assert.Equal(1, fixture.ProfileReads);
+        Assert.Equal(2, fixture.Cache.Store.ProfileReadCalls);
     }
 
     [Fact]
@@ -114,50 +114,92 @@ public sealed class AssignmentBusinessContextSourceTests
         var historical = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
         Assert.Equal(BusinessLifecycleState.Graduated, historical!.State);
         Assert.Null(historical.OwnerAccountId);
-        Assert.Equal(0, fixture.ProfileReads);
+        Assert.Equal(0, fixture.OwnerLookups);
     }
 
     [Fact]
-    public async Task DeniedActorNeverReadsCrm()
+    public async Task DeniedActorNeverReadsCache()
     {
         var fixture = new Fixture();
         Assert.Null(await fixture.Source().FindCurrentAsync(Guid.NewGuid(), fixture.StudentId, default));
-        Assert.Equal(0, fixture.StateReads);
+        Assert.Equal(0, fixture.Cache.Store.ProfileReadCalls);
         Assert.Single(fixture.Events);
     }
 
     [Fact]
-    public async Task ResolvesOnlyTheRequestedCurrentBusinessAndNeverLooksUpAnUnknownOneInCrm()
+    public async Task ResolvesOnlyTheRequestedCurrentBusinessAndNeverReadsUnknownOneFromCache()
     {
         var fixture = new Fixture();
         Assert.NotNull(await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default));
-        Assert.Equal(1, fixture.StateReads);
-        Assert.Equal(1, fixture.ProfileReads);
+        Assert.Equal(1, fixture.Cache.Store.ProfileReadCalls);
         Assert.Null(await fixture.Source().FindCurrentAsync(fixture.Actor.Id, Guid.NewGuid(), default));
-        Assert.Equal(1, fixture.StateReads);
-        Assert.Equal(1, fixture.ProfileReads);
+        Assert.Equal(1, fixture.Cache.Store.ProfileReadCalls);
+    }
+
+    [Fact]
+    public async Task MissingCachedBusinessIsUnavailableAndSchedulesRefresh()
+    {
+        var fixture = new Fixture();
+        fixture.Cache.Store.Profiles.Clear();
+        Assert.Null(await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default));
+        Assert.Contains(fixture.Cache.Store.Enqueued, item => item.Kind == "student" && item.Key == fixture.StudentId.ToString("D"));
+    }
+
+    [Fact]
+    public async Task PreviousContactProjectionCannotAuthorizeTheCurrentAssociation()
+    {
+        var fixture = new Fixture();
+        fixture.Cache.Add(new StudentReference(fixture.StudentId, "deal", "previous-contact"));
+        Assert.Null(await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default));
+    }
+
+    [Fact]
+    public async Task OldCachedOwnerCarriesWarningAndRemainsSubjectToAuthorization()
+    {
+        var fixture = new Fixture();
+        var owner = fixture.Add(UserRole.Coordination, "owner@example.invalid");
+        fixture.Profile = Profile("owner@example.invalid", true);
+        var previous = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
+        var cachedOwner = fixture.Cache.Store.Owners["synthetic-owner"];
+        cachedOwner.FetchedAtUtc = DateTimeOffset.UtcNow.AddHours(-25);
+        cachedOwner.LastFailureAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
+        cachedOwner.FailureCategory = "unavailable";
+        var result = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
+        Assert.Equal(owner.Id, result!.OwnerAccountId);
+        Assert.Equal(cachedOwner.FetchedAtUtc, result.OldestAffectedAtUtc);
+        Assert.NotEqual(previous!.Revision, result.Revision);
     }
 
     private static StudentProfile Profile(string? email, bool? active) =>
         new(null, null, null, null, null, null, email, active, CoordinatorId: "synthetic-owner");
 
-    private sealed class Fixture : IStudentDirectoryRepository, IStudentStateReader, IStudentProfileReader, IAssignmentOwnerLookup,
+    private sealed class Fixture : IStudentDirectoryRepository, IAssignmentOwnerLookup,
         IUserAccountRepository, ICoverageAuthorizationReader, ISecurityEventSink, IClock
     {
         private readonly List<UserAccount> accounts = [];
         public Guid StudentId { get; } = Guid.NewGuid();
         public UserAccount Actor { get; }
-        public string? State { get; set; } = "Activo";
-        public StudentProfile Profile { get; set; } = AssignmentBusinessContextSourceTests.Profile(null, null);
-        public bool FailProfile { get; init; }
-        public bool MissingProfile { get; init; }
-        public int StateReads { get; private set; }
-        public int ProfileReads { get; private set; }
+        public AssignmentCacheFixture Cache { get; } = new();
+        public string? State { get => Cache.Store.Profiles[StudentId].State; set => Cache.Store.Profiles[StudentId].State = value; }
+        private StudentProfile profile = AssignmentBusinessContextSourceTests.Profile(null, null);
+        public StudentProfile Profile
+        {
+            get => profile;
+            set { profile = value; Cache.SetOwner("synthetic-owner", value.CoordinatorName, value.CoordinatorEmail, value.CoordinatorActive); }
+        }
+        public bool FailProfile { init { if (value) Cache.Store.Owners.Clear(); } }
+        public bool MissingProfile { init { if (value) Cache.Store.Owners.Clear(); } }
+        public int OwnerLookups { get; private set; }
         public List<SecurityEvent> Events { get; } = [];
         public DateTimeOffset UtcNow => new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
         public BusinessAuthorizationService Authorization => new(this, this, this, this);
-        public Fixture() => Actor = Add(UserRole.SuperAdmin, "admin@example.invalid");
-        public AssignmentBusinessContextSource Source() => new(this, this, this, this, Authorization);
+        public Fixture()
+        {
+            Actor = Add(UserRole.SuperAdmin, "admin@example.invalid");
+            Cache.Add(new(StudentId, "deal", "contact"), ownerId: "synthetic-owner");
+            Profile = AssignmentBusinessContextSourceTests.Profile(null, null);
+        }
+        public AssignmentBusinessContextSource Source() => new(this, Cache.Service, this, Authorization);
         public UserAccount Add(UserRole role, string email, UserAccountStatus status = UserAccountStatus.Active)
         {
             var item = new UserAccount { Id = Guid.NewGuid(), Email = email, Role = role, Status = status,
@@ -168,20 +210,11 @@ public sealed class AssignmentBusinessContextSourceTests
         public Task<StudentReference?> FindAsync(Guid id, CancellationToken token) =>
             Task.FromResult<StudentReference?>(id == StudentId ? new(StudentId, "deal", "contact") : null);
         public Task<IReadOnlyList<StudentReference>> ListAsync(CancellationToken token) => throw new NotSupportedException();
-        public Task<string?> ReadStateAsync(string dealId, CancellationToken token)
-        { Assert.Equal("deal", dealId); StateReads++; return Task.FromResult(State); }
-        public Task<StudentProfile> ReadDirectoryAsync(string dealId, string contactId, CancellationToken token)
-        {
-            Assert.Equal("deal", dealId);
-            Assert.Equal("contact", contactId);
-            ProfileReads++;
-            return FailProfile ? throw new InvalidOperationException("unavailable") : Task.FromResult(MissingProfile ? null! : Profile);
-        }
-        public Task<StudentProfile> ReadAsync(string dealId, string contactId, CancellationToken token) => throw new NotSupportedException();
         public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken token) => Task.FromResult(accounts.SingleOrDefault(x => x.Id == id));
         public Task<UserAccount?> FindByEmailAsync(string email, CancellationToken token) => throw new NotSupportedException();
         public Task<Guid?> FindUnambiguousCoordinationAsync(string email, CancellationToken token)
         {
+            OwnerLookups++;
             var matches = accounts.Where(x => string.Equals(x.Email, email, StringComparison.OrdinalIgnoreCase)).ToArray();
             return Task.FromResult<Guid?>(matches.Length == 1 && matches[0].Role == UserRole.Coordination ? matches[0].Id : null);
         }

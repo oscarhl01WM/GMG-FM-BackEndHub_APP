@@ -9,7 +9,8 @@ public sealed record AssignmentBusinessContext(
     Guid? OwnerAccountId,
     string Revision,
     string? VerifiedOwnerEmail = null,
-    bool OwnerLookupUnavailable = false);
+    bool OwnerLookupUnavailable = false,
+    DateTimeOffset? OldestAffectedAtUtc = null);
 
 /// <summary>Configuración vigente y disponibilidad de una actividad concreta.</summary>
 public sealed record AssignmentCatalogActivity(

@@ -7,7 +7,7 @@ public sealed record RouteConfirmationResult(Guid? OperationId, string Code);
 public sealed record RouteConfirmationCurrentState(RoutePreviewDraft Current, bool? IsAuthorized, Guid? CurrentRouteVersionId);
 
 /// <summary>Contrato candidato de transacción; no existe todavía implementación productiva.</summary>
-/// <remarks>Debe preparar lecturas remotas antes de abrir la transacción SQL, serializar actor/clave y aplicar commit o rollback al callback.</remarks>
+/// <remarks>Debe preparar el contexto antes de abrir la transacción SQL, serializar actor/clave y aplicar commit o rollback al callback.</remarks>
 public interface IRouteConfirmationTransactionRunner
 {
     Task<T> ExecuteAsync<T>(RouteConfirmationRequest request, Func<IRouteConfirmationTransaction, CancellationToken, Task<T>> action,

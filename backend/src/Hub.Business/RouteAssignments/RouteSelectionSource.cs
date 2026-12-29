@@ -1,21 +1,23 @@
 using Hub.Business.Authorization;
 using Hub.Business.Students;
+using Hub.Models.Students;
 
 namespace Hub.Business.RouteAssignments;
 
 public sealed record RouteSelectionCandidate(Guid StudentId, string Name, string? Email, string? Specialty, string? Coordination, string? CoordinationValue);
 public sealed record RouteSelectionOption(string Value, string Name);
 public sealed record RouteSelectionCandidatePage(IReadOnlyList<RouteSelectionCandidate> Items, int Page, int TotalPages,
-    int Total, IReadOnlyList<string> Specialties, IReadOnlyList<RouteSelectionOption> Coordinations);
+    int Total, IReadOnlyList<string> Specialties, IReadOnlyList<RouteSelectionOption> Coordinations,
+    StudentDataStatus? DataStatus = null);
 
 /// <summary>Resuelve todos los resultados activos del directorio, no solo la página visible.</summary>
-public sealed class RouteSelectionSource(IStudentDirectoryRepository students, IStudentStateReader states,
-    IStudentProfileReader profiles, BusinessAuthorizationService authorization) : IRouteSelectionSource
+public sealed class RouteSelectionSource(IStudentDirectoryRepository students, StudentCacheService cache,
+    BusinessAuthorizationService authorization) : IRouteSelectionSource
 {
     public async Task<IReadOnlyList<Guid>> FindAllFilteredAsync(Guid actorId, RouteSelectionFilter filter, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(filter);
-        var records = await ReadDirectoryAsync(actorId, token);
+        var (records, _) = await ReadDirectoryAsync(actorId, token);
         return records.Where(x => Matches(filter, x)).Select(x => x.StudentId).OrderBy(x => x).ToArray();
     }
 
@@ -23,52 +25,61 @@ public sealed class RouteSelectionSource(IStudentDirectoryRepository students, I
     {
         ArgumentNullException.ThrowIfNull(filter);
         if (page < 1) throw new ArgumentOutOfRangeException(nameof(page));
-        var records = await ReadDirectoryAsync(actorId, token);
+        var (records, oldest) = await ReadDirectoryAsync(actorId, token);
         var matches = records.Where(x => Matches(filter, x)).OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.StudentId).ToArray();
         var offset = ((long)page - 1) * 20;
         var items = offset >= matches.Length ? [] : matches.Skip((int)offset).Take(20).ToArray();
         return new(items, page, (int)Math.Ceiling(matches.Length / 20d), matches.Length,
-            Options(records.Select(x => x.Specialty)), CoordinationOptions(records));
+            Options(records.Select(x => x.Specialty)), CoordinationOptions(records), new(false, oldest is not null, oldest));
     }
 
-    private async Task<IReadOnlyList<RouteSelectionCandidate>> ReadDirectoryAsync(Guid actorId, CancellationToken token)
+    private async Task<(IReadOnlyList<RouteSelectionCandidate> Records, DateTimeOffset? Oldest)> ReadDirectoryAsync(Guid actorId, CancellationToken token)
     {
         await RequireReadAsync(actorId, token);
         var references = await students.ListAsync(token);
-        if (references.Count == 0) return [];
+        if (references.Count == 0) return ([], null);
         var readable = new List<StudentReference>();
         foreach (var reference in references)
             if (await CanReadAsync(actorId, reference.Id, token)) readable.Add(reference);
-        if (readable.Count == 0) return [];
-        var current = await states.ReadStatesAsync(readable.Select(x => x.HubspotDealId).ToArray(), token);
-        if (readable.Any(x => !current.ContainsKey(x.HubspotDealId))) throw new InvalidOperationException("Estado no disponible.");
-        var active = readable.Where(x => current[x.HubspotDealId] == "Activo").ToArray();
-        var records = new RouteSelectionCandidate[active.Length];
-        await Parallel.ForEachAsync(Enumerable.Range(0, active.Length),
-            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = token }, async (index, ct) =>
-            {
-                var item = active[index];
-                var profile = await profiles.ReadSelectionAsync(item.HubspotDealId, item.HubspotContactId, ct);
-                var fullName = string.Join(" ", new[] { profile.FirstName?.Trim(), profile.LastName?.Trim() }
-                    .Where(x => !string.IsNullOrWhiteSpace(x)));
-                records[index] = new(item.Id, string.IsNullOrWhiteSpace(fullName) ? "Sin nombre" : fullName,
-                    profile.Email, profile.Specialty, First(profile.CoordinatorName, profile.CoordinatorEmail), profile.CoordinatorId);
-            });
-        return records;
+        if (readable.Count == 0) return ([], null);
+        var result = await cache.ReadAsync(readable.Select(x => x.Id).ToArray(), token, StudentCacheReadScope.ActiveDirectory);
+        if (result.Pending || result.Partial || result.Unavailable ||
+            readable.Any(x => !result.Profiles.TryGetValue(x.Id, out var profile) || !x.MatchesCache(profile)))
+            throw new StudentCacheUnavailableException();
+        var records = new List<RouteSelectionCandidate>();
+        foreach (var item in readable)
+        {
+            var profile = result.Profiles[item.Id];
+            if (profile.DealState != StudentCacheComponentState.Available || profile.State != "Activo") continue;
+            StudentCrmOwnerCacheRecord? owner = null;
+            if (!string.IsNullOrWhiteSpace(profile.CoordinatorId)) result.Owners.TryGetValue(profile.CoordinatorId, out owner);
+            var fullName = string.Join(" ", new[] { profile.FirstName?.Trim(), profile.LastName?.Trim() }
+                .Where(x => !string.IsNullOrWhiteSpace(x)));
+            records.Add(new(item.Id, string.IsNullOrWhiteSpace(fullName) ? "Sin nombre" : fullName,
+                profile.Email, First(profile.TechnicalSpecialty, profile.Specialty),
+                owner?.State == StudentCacheComponentState.Available ? First(owner.Name, owner.Email) : null, profile.CoordinatorId));
+        }
+        return (records, result.OldestAffectedAtUtc);
     }
 
     public async Task<IReadOnlyList<Guid>> FindEligibleAsync(Guid actorId, IReadOnlyCollection<Guid> ids, CancellationToken token)
     {
         await RequireReadAsync(actorId, token);
-        var result = new List<Guid>();
+        var references = new List<StudentReference>();
         foreach (var id in ids.Distinct())
         {
             if (!await CanReadAsync(actorId, id, token)) continue;
             var student = await students.FindAsync(id, token);
-            if (student is not null && await states.ReadStateAsync(student.HubspotDealId, token) == "Activo") result.Add(id);
+            if (student is not null) references.Add(student);
         }
-        return result;
+        if (references.Count == 0) return [];
+        var result = await cache.ReadAsync(references.Select(x => x.Id).ToArray(), token, StudentCacheReadScope.Authorization);
+        if (result.Pending || result.Partial || result.Unavailable ||
+            references.Any(x => !result.Profiles.TryGetValue(x.Id, out var profile) || !x.MatchesCache(profile)))
+            throw new StudentCacheUnavailableException();
+        return references.Where(x => result.Profiles[x.Id].DealState == StudentCacheComponentState.Available &&
+            result.Profiles[x.Id].State == "Activo").Select(x => x.Id).ToArray();
     }
 
     private async Task RequireReadAsync(Guid actorId, CancellationToken token)

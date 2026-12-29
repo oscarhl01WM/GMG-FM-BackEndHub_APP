@@ -81,7 +81,6 @@ builder.Services.AddScoped<CreateRouteService>();
 builder.Services.AddScoped<RouteQueryService>();
 builder.Services.AddScoped<RouteStatusService>();
 builder.Services.AddScoped<CopyRouteVersionService>();
-// La confirmación usa repositorios reales, pero no se habilita la fuente CRM sin validación institucional.
 builder.Services.AddScoped<IRouteAssignmentVersionSource, RouteVersionSource>();
 builder.Services.AddScoped<IRouteAssignmentCatalogSource, AssignmentCatalogSource>();
 builder.Services.AddScoped<IRouteVersionLock, SqlRouteVersionLock>();
@@ -100,10 +99,9 @@ builder.Services.AddScoped<ManualRouteLinkService>();
 builder.Services.AddScoped<ManualRouteLinkCandidatePolicy>();
 builder.Services.AddScoped<IManualRouteLinkCandidatesQuery, SqlManualRouteLinkCandidatesQuery>();
 builder.Services.AddScoped<IStudentRouteQuery, SqlStudentRouteQuery>();
-// La selección de rutas conserva su lectura CRM; el directorio ordinario utiliza la caché.
 builder.Services.AddScoped(services => new RouteSelectionSource(
-    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<HubSpotProfileClient>(),
-    services.GetRequiredService<HubSpotProfileClient>(), services.GetRequiredService<BusinessAuthorizationService>()));
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<BusinessAuthorizationService>()));
 builder.Services.AddScoped<IRouteSelectionSource>(services => services.GetRequiredService<RouteSelectionSource>());
 builder.Services.AddScoped<IRouteSelectionStore, RouteAssignmentSelectionRepository>();
 builder.Services.AddScoped<RouteAssignmentSelectionService>();
@@ -113,18 +111,16 @@ builder.Services.AddScoped(services => new RouteAssignmentReviewService(
     services.GetRequiredService<IRouteAssignmentCatalogSource>(), services.GetRequiredService<IExistingActivityAssignmentSource>(),
     services.GetRequiredService<IActivityCatalogRepository>(), services.GetServices<IAssignmentBusinessContextSource>(),
     services.GetRequiredService<IStudentRouteQuery>(), services.GetRequiredService<IStudentDirectoryRepository>(),
-    services.GetRequiredService<HubSpotProfileClient>(), services.GetRequiredService<IRouteAssignmentPreviewAuthorizer>(),
+    services.GetRequiredService<StudentCacheService>(), services.GetRequiredService<IRouteAssignmentPreviewAuthorizer>(),
     services.GetRequiredService<BusinessAuthorizationService>(), services.GetRequiredService<RouteMatchingService>(),
     services.GetRequiredService<IClock>()));
 builder.Services.AddScoped<IRouteAssignmentPreviewAuthorizer, RouteAssignmentPreviewAuthorizer>();
 builder.Services.AddScoped<IAssignmentOwnerLookup, AssignmentOwnerLookup>();
-// La fuente concreta queda disponible para validación; no se publica como proveedor CRM hasta validar su operación real.
 builder.Services.AddScoped(services => new AssignmentBusinessContextSource(
-    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<HubSpotProfileClient>(),
-    services.GetRequiredService<HubSpotProfileClient>(), services.GetRequiredService<IAssignmentOwnerLookup>(),
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<IAssignmentOwnerLookup>(),
     services.GetRequiredService<BusinessAuthorizationService>()));
-if (builder.Configuration.GetValue<bool>("RouteAssignments:EnableValidatedBusinessSource"))
-    builder.Services.AddScoped<IAssignmentBusinessContextSource>(services => services.GetRequiredService<AssignmentBusinessContextSource>());
+builder.Services.AddScoped<IAssignmentBusinessContextSource>(services => services.GetRequiredService<AssignmentBusinessContextSource>());
 builder.Services.AddScoped<IRouteAssignmentConfirmationExecutor, SqlRouteAssignmentConfirmationExecutor>();
 builder.Services.AddScoped<RouteMatchingService>();
 builder.Services.AddScoped<RouteConfirmationValidator>();

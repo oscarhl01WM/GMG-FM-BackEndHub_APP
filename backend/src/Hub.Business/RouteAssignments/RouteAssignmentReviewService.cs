@@ -3,6 +3,7 @@ using Hub.Business.Authorization;
 using Hub.Business.Identity;
 using Hub.Business.Routes;
 using Hub.Business.Students;
+using Hub.Models.Students;
 
 namespace Hub.Business.RouteAssignments;
 
@@ -18,7 +19,8 @@ public sealed record ReviewBusinessView(Guid StudentId, string StudentName, bool
     IReadOnlyList<ReviewExcludedActivityView> ExcludedActivities);
 public sealed record ReviewOmission(Guid StudentId, string Code, string? StudentName = null);
 public sealed record RouteAssignmentReviewView(Guid? PreviewId, string RouteName, int VersionNumber,
-    IReadOnlyList<ReviewBusinessView> Businesses, IReadOnlyList<ReviewOmission> Omissions);
+    IReadOnlyList<ReviewBusinessView> Businesses, IReadOnlyList<ReviewOmission> Omissions,
+    StudentDataStatus? DataStatus = null);
 
 /// <summary>Calcula revisiones por negocio sin crear asignaciones y conserva su identidad para confirmar.</summary>
 public sealed class RouteAssignmentReviewService(
@@ -26,7 +28,7 @@ public sealed class RouteAssignmentReviewService(
     IRouteAssignmentVersionSource versions, IRouteAssignmentCatalogSource catalog,
     IExistingActivityAssignmentSource assignments, IActivityCatalogRepository activityDetails,
     IEnumerable<IAssignmentBusinessContextSource> businessSources,
-    IStudentRouteQuery studentRoutes, IStudentDirectoryRepository students, IStudentProfileReader profiles,
+    IStudentRouteQuery studentRoutes, IStudentDirectoryRepository students, StudentCacheService cache,
     IRouteAssignmentPreviewAuthorizer mutationAccess, BusinessAuthorizationService authorization,
     RouteMatchingService matcher, IClock clock)
 {
@@ -53,6 +55,7 @@ public sealed class RouteAssignmentReviewService(
         var currentByStudent = new Dictionary<Guid, StudentRouteView?>();
         var editable = new Dictionary<Guid, bool>();
         var names = new Dictionary<Guid, string>();
+        DateTimeOffset? oldest = null;
         foreach (var studentId in selected)
         {
             try
@@ -63,10 +66,15 @@ public sealed class RouteAssignmentReviewService(
                     business.State == BusinessLifecycleState.Unknown)
                     throw new RoutePreviewException("business_unavailable");
                 if (business.State != BusinessLifecycleState.Active) throw new RoutePreviewException("business_ineligible");
+                oldest = Earliest(oldest, business.OldestAffectedAtUtc);
                 var current = await studentRoutes.FindAsync(request.ActorId, studentId, token);
                 if (current.Code != "ok") { omissions.Add(new(studentId, current.Code)); continue; }
                 var reference = await students.FindAsync(studentId, token) ?? throw new RoutePreviewException("business_unavailable");
-                var profile = await profiles.ReadDirectoryAsync(reference.HubspotDealId, reference.HubspotContactId, token);
+                var cached = await cache.ReadAsync([studentId], token, StudentCacheReadScope.Contact);
+                if (cached.Pending || cached.Unavailable || !cached.Profiles.TryGetValue(studentId, out var profile) ||
+                    !reference.MatchesCache(profile) || profile.DealState != StudentCacheComponentState.Available)
+                    throw new RoutePreviewException("business_unavailable");
+                oldest = Earliest(oldest, cached.OldestAffectedAtUtc);
                 var name = string.Join(" ", new[] { profile.FirstName?.Trim(), profile.LastName?.Trim() }.Where(x => !string.IsNullOrWhiteSpace(x)));
                 names[studentId] = string.IsNullOrWhiteSpace(name) ? "Sin nombre" : name;
                 var canAssign = await mutationAccess.CanReviewAsync(request.ActorId, business, token);
@@ -139,11 +147,13 @@ public sealed class RouteAssignmentReviewService(
             await previews.CreateWithOmissionsAsync(previewId.Value, request.ActorId, route.VersionId, drafts,
                 omissions.Select(x => new RoutePreviewOmission(x.StudentId, x.Code)).ToArray(), clock.UtcNow, token);
         }
-        return new(previewId, route.Name, route.VersionNumber, output, omissions);
+        return new(previewId, route.Name, route.VersionNumber, output, omissions, new(false, oldest is not null, oldest));
     }
 
     private static string Disposition(RouteUnitDisposition value) => value switch
     { RouteUnitDisposition.Create => "create", RouteUnitDisposition.Reuse => "reuse", _ => "pending" };
+    private static DateTimeOffset? Earliest(DateTimeOffset? first, DateTimeOffset? second) =>
+        first is null ? second : second is null ? first : first < second ? first : second;
     private static bool IsGlobal(string code) => code is "route_changed" or "route_not_found" or "route_inactive" or
         "empty_route" or "duplicate_route_activity" or "route_activity_hidden" or "activity_configuration_invalid" or "catalog_unavailable";
 

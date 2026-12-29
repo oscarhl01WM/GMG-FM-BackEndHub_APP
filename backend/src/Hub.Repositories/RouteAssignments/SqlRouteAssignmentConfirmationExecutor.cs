@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Hub.Repositories.RouteAssignments;
 
 /// <summary>Confirma una ruta individual usando las fuentes locales y una transacción por negocio.</summary>
-/// <remarks>El contexto CRM se obtiene antes; los espacios reservados quedan pendientes de elección manual.</remarks>
+/// <remarks>El contexto se obtiene de la caché antes; los espacios reservados quedan pendientes de elección manual.</remarks>
 public sealed class SqlRouteAssignmentConfirmationExecutor(
     HubDbContext db,
     IRouteAssignmentMutationAuthorizer authorization,
