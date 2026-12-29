@@ -13,7 +13,7 @@ namespace Hub.Api.Controllers;
 public sealed class ActivityResultsController(IGradeHistoryQuery history, IStudentActivityAssignmentQuery? assignments = null,
     IActivityResultQuery? results = null, IActivityResultMutationAuthorizer? mutation = null) : ControllerBase
 {
-    [HttpGet("students/{studentId:guid}/activity-assignments")]
+    [HttpGet("students/{studentId:guid}/activity-assignments/result-summaries")]
     public async Task<IActionResult> GetAssignments(Guid studentId, [FromQuery] int offset = 0, [FromQuery] int limit = 50,
         CancellationToken cancellationToken = default)
     {

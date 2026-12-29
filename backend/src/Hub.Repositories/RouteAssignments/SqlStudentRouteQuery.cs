@@ -50,7 +50,7 @@ public sealed class SqlStudentRouteQuery(HubDbContext db, IEnumerable<IAssignmen
         var activities = await (from unit in db.RouteVersionActivities.AsNoTracking()
                                 join activity in db.CatalogActivities.AsNoTracking() on unit.ActivityId equals activity.Id
                                 where unit.RouteVersionId == version.Id orderby unit.Position
-                                select new { unit.Id, activity.Name }).ToArrayAsync(token);
+                                select new { unit.Id, activity.Name, ActivityId = activity.Id }).ToArrayAsync(token);
         var requirements = await (from unit in db.RouteVersionRequirements.AsNoTracking()
                                   join type in db.ActivityTypes.AsNoTracking() on unit.ActivityTypeId equals type.Id
                                   where unit.RouteVersionId == version.Id orderby unit.Position
@@ -58,12 +58,16 @@ public sealed class SqlStudentRouteQuery(HubDbContext db, IEnumerable<IAssignmen
         var linked = await (from link in db.RouteUnitLinks.AsNoTracking()
                             join activity in db.CatalogActivities.AsNoTracking() on link.ActivityId equals activity.Id
                             where link.RouteAssignmentId == route.Id
-                            select new { UnitId = link.ConcreteUnitId ?? link.RequirementUnitId!.Value, activity.Name }).ToArrayAsync(token);
+                            select new { UnitId = link.ConcreteUnitId ?? link.RequirementUnitId!.Value, activity.Name, link.ActivityAssignmentId }).ToArrayAsync(token);
+        var excludedIds = await db.RouteActivityExclusions.AsNoTracking().Where(x => x.RouteAssignmentId == route.Id)
+            .Select(x => x.ActivityId).ToArrayAsync(token);
         var current = await db.RouteAssignments.AsNoTracking().SingleOrDefaultAsync(x => x.StudentId == studentId && x.Status == 0, token);
         if (current is null || current.Id != route.Id || !current.Version.SequenceEqual(route.Version)) return new("route_changed");
-        var names = linked.ToDictionary(x => x.UnitId, x => x.Name);
-        var units = activities.Select(x => new StudentRouteUnitView(x.Id, x.Name, names.GetValueOrDefault(x.Id)))
-            .Concat(requirements.Select(x => new StudentRouteUnitView(x.Id, x.Name, names.GetValueOrDefault(x.Id), true))).ToArray();
+        var linksByUnit = linked.ToDictionary(x => x.UnitId);
+        var units = activities.Select(x => new StudentRouteUnitView(x.Id, x.Name, linksByUnit.GetValueOrDefault(x.Id)?.Name,
+                false, linksByUnit.GetValueOrDefault(x.Id)?.ActivityAssignmentId, excludedIds.Contains(x.ActivityId)))
+            .Concat(requirements.Select(x => new StudentRouteUnitView(x.Id, x.Name, linksByUnit.GetValueOrDefault(x.Id)?.Name,
+                true, linksByUnit.GetValueOrDefault(x.Id)?.ActivityAssignmentId))).ToArray();
         await transaction.CommitAsync(token);
         return new("ok", new StudentRouteView(route.Id, route.RouteVersionId, Convert.ToBase64String(route.Version), version.Name, version.VersionNumber, canEdit, units));
     }

@@ -111,7 +111,8 @@ public sealed class ManualRouteLinkRepository(HubDbContext db, IClock clock, ITr
                 throw new RouteLinkingException("activity_incompatible");
             if (await HasPendingConcrete(route, newActivityId, cancellationToken))
                 throw new RouteLinkingException("activity_requires_concrete_unit");
-            if (await db.ActivityAssignments.AnyAsync(x => x.StudentId == studentId && x.ActivityId == newActivityId, cancellationToken))
+            if (await db.ActivityAssignments.AnyAsync(x => x.StudentId == studentId && x.ActivityId == newActivityId &&
+                x.Status == (int)ActivityAssignmentStatus.Active, cancellationToken))
                 throw new RouteLinkingException("activity_already_assigned");
             var detail = await catalog.FindAsync(newActivityId, cancellationToken);
             if (detail is null) throw new RouteLinkingException("activity_unavailable");

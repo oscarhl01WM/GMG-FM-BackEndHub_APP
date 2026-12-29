@@ -113,6 +113,10 @@ builder.Services.AddScoped<ManualRouteLinkService>();
 builder.Services.AddScoped<ManualRouteLinkCandidatePolicy>();
 builder.Services.AddScoped<IManualRouteLinkCandidatesQuery, SqlManualRouteLinkCandidatesQuery>();
 builder.Services.AddScoped<IStudentRouteQuery, SqlStudentRouteQuery>();
+builder.Services.AddScoped<IStudentActivityAssignmentsQuery, SqlStudentActivityAssignmentsQuery>();
+builder.Services.AddScoped<IActivityRetirementAssignmentLookup, SqlActivityRetirementAssignmentLookup>();
+builder.Services.AddScoped<IActivityRetirementExecutor, SqlActivityRetirementExecutor>();
+builder.Services.AddScoped<ActivityAssignmentRetirementGateway>();
 builder.Services.AddScoped(services => new RouteSelectionSource(
     services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
     services.GetRequiredService<BusinessAuthorizationService>()));
