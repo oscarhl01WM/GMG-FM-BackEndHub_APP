@@ -101,7 +101,7 @@ public sealed class SqlBatchRouteAssignmentProcessor(IServiceScopeFactory scopes
         }
         var operation = await services.GetRequiredService<IRouteAssignmentOperationRepository>()
             .FindByIdForUpdateAsync(actorId, operationId, token);
-        if (operation is null) return new(null, "operation_unavailable", []);
+        if (operation is null) return new(null, "not_found", []);
         var preview = await services.GetRequiredService<IRoutePreviewRepository>()
             .FindForUpdateAsync(operation.PreviewId, actorId, token);
         if (preview is null || !preview.Businesses.Select(x => x.StudentId).Concat((preview.Omissions ?? []).Select(x => x.StudentId))

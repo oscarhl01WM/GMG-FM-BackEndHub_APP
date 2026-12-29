@@ -7,6 +7,19 @@ namespace Hub.UnitTests.Authorization;
 public sealed class TransactionAuthorizationTests
 {
     [Fact]
+    public async Task ReadRemainsAllowedForGraduatedBusinessWithoutMutationPermission()
+    {
+        var fixture = new CoordinationBusinessAuthorizationTestsFixture();
+        var actor = fixture.AddAccount(UserRole.Coordination);
+        var context = new BusinessAuthorizationContext(actor.Id, ProtectedBusinessAction.Read,
+            Guid.NewGuid(), BusinessLifecycleState.Graduated, null, null);
+        Assert.True((await fixture.Service.EvaluateReadForTransactionAsync(context, CancellationToken.None)).Allowed);
+        Assert.False((await fixture.Service.EvaluateForTransactionAsync(
+            context with { Action = ProtectedBusinessAction.Mutate }, CancellationToken.None)).Allowed);
+        Assert.Empty(fixture.Events);
+    }
+
+    [Fact]
     public async Task EvaluationDefersSuccessAuditUntilTheCallerCanCommit()
     {
         var fixture = new CoordinationBusinessAuthorizationTestsFixture();
