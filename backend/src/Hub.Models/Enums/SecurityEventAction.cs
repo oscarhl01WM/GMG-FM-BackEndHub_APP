@@ -21,4 +21,5 @@ public enum SecurityEventAction
     RouteVersionEdited,
     RouteActivityLinked,
     RouteActivityUnlinked,
+    ActivityAssignmentRetired,
 }

@@ -45,3 +45,21 @@ public sealed class RouteActivityExclusionRow
     public Guid ActorId { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
 }
+
+// Evidencia durable del retiro y de la respuesta idempotente; el motivo no se duplica en logs.
+public sealed class ActivityRetirementRecordRow
+{
+    public Guid Id { get; set; }
+    public Guid ActorId { get; set; }
+    public Guid StudentId { get; set; }
+    public Guid AssignmentId { get; set; }
+    public Guid ActivityId { get; set; }
+    public Guid SecurityEventId { get; set; }
+    public byte[] KeyHash { get; set; } = [];
+    public string IdempotencyKey { get; set; } = "";
+    public string? Reason { get; set; }
+    public Guid? RouteAssignmentId { get; set; }
+    public Guid? RouteVersionId { get; set; }
+    public Guid? ConcreteUnitId { get; set; }
+    public Guid? RequirementUnitId { get; set; }
+}

@@ -34,6 +34,7 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<RouteAssignmentRow> RouteAssignments => Set<RouteAssignmentRow>();
     public DbSet<ActivityAssignmentRow> ActivityAssignments => Set<ActivityAssignmentRow>();
     public DbSet<RouteUnitLinkRow> RouteUnitLinks => Set<RouteUnitLinkRow>();
+    public DbSet<ActivityRetirementRecordRow> ActivityRetirementRecords => Set<ActivityRetirementRecordRow>();
     public DbSet<RouteActivityExclusionRow> RouteActivityExclusions => Set<RouteActivityExclusionRow>();
     public DbSet<RoutePreviewRow> RoutePreviews => Set<RoutePreviewRow>();
     public DbSet<RoutePreviewBusinessRow> RoutePreviewBusinesses => Set<RoutePreviewBusinessRow>();
@@ -306,6 +307,20 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
 
     private static void ConfigureRouteAssignments(ModelBuilder modelBuilder)
     {
+        var retirement = modelBuilder.Entity<ActivityRetirementRecordRow>();
+        retirement.ToTable("ACTIVITY_RETIREMENT_RECORD", table => table.HasCheckConstraint(
+            "CK_ACTIVITY_RETIREMENT_RECORD_Unit", "([ConcreteUnitId] IS NULL AND [RequirementUnitId] IS NULL AND [RouteAssignmentId] IS NULL AND [RouteVersionId] IS NULL) OR ([RouteAssignmentId] IS NOT NULL AND [RouteVersionId] IS NOT NULL AND (([ConcreteUnitId] IS NOT NULL AND [RequirementUnitId] IS NULL) OR ([ConcreteUnitId] IS NULL AND [RequirementUnitId] IS NOT NULL)))"));
+        retirement.HasKey(x => x.Id);
+        retirement.Property(x => x.KeyHash).HasMaxLength(32).IsRequired();
+        retirement.Property(x => x.IdempotencyKey).HasMaxLength(200).IsRequired();
+        retirement.Property(x => x.Reason).HasMaxLength(1000);
+        retirement.HasIndex(x => new { x.ActorId, x.KeyHash });
+        retirement.HasIndex(x => x.SecurityEventId).IsUnique();
+        retirement.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
+        retirement.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
+        retirement.HasOne<ActivityAssignmentRow>().WithMany().HasForeignKey(x => x.AssignmentId).OnDelete(DeleteBehavior.Restrict);
+        retirement.HasOne<SecurityEvent>().WithMany().HasForeignKey(x => x.SecurityEventId).OnDelete(DeleteBehavior.Restrict);
+
         var routeAssignment = modelBuilder.Entity<RouteAssignmentRow>();
         routeAssignment.ToTable("ROUTE_ASSIGNMENT", table =>
             table.HasCheckConstraint("CK_ROUTE_ASSIGNMENT_Status", "[Status] IN (0, 1)"));

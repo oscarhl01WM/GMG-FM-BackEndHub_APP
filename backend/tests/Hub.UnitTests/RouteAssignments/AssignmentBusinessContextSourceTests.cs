@@ -146,6 +146,35 @@ public sealed class AssignmentBusinessContextSourceTests
     }
 
     [Fact]
+    public async Task RetirementDoesNotInvokeExecutorWhenCachedBusinessIsMissing()
+    {
+        var fixture = new Fixture();
+        fixture.Cache.Store.Profiles.Clear();
+        var retirement = new RetirementFixture(fixture.StudentId);
+        var gateway = new ActivityAssignmentRetirementGateway(retirement, [fixture.Source()], [retirement]);
+        var result = await gateway.RetireAsync(new(fixture.Actor.Id, Guid.NewGuid(), "operation", null), default);
+        Assert.Equal("authorization_unavailable", result.Code);
+        Assert.Null(retirement.Business);
+        Assert.Contains(fixture.Cache.Store.Enqueued, item => item.Kind == "student" && item.Key == fixture.StudentId.ToString("D"));
+    }
+
+    [Fact]
+    public async Task RetirementPassesCachedStateAndOutageAgeToExecutor()
+    {
+        var fixture = new Fixture();
+        var cached = fixture.Cache.Store.Profiles[fixture.StudentId];
+        cached.DealFetchedAtUtc = DateTimeOffset.UtcNow.AddHours(-25);
+        cached.DealLastFailureAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1);
+        cached.DealFailureCategory = "unavailable";
+        var retirement = new RetirementFixture(fixture.StudentId);
+        var gateway = new ActivityAssignmentRetirementGateway(retirement, [fixture.Source()], [retirement]);
+        var result = await gateway.RetireAsync(new(fixture.Actor.Id, Guid.NewGuid(), "operation", null), default);
+        Assert.Equal("retired", result.Code);
+        Assert.Equal(BusinessLifecycleState.Active, retirement.Business?.State);
+        Assert.Equal(cached.DealFetchedAtUtc, retirement.Business?.OldestAffectedAtUtc);
+    }
+
+    [Fact]
     public async Task PreviousContactProjectionCannotAuthorizeTheCurrentAssociation()
     {
         var fixture = new Fixture();
@@ -172,6 +201,19 @@ public sealed class AssignmentBusinessContextSourceTests
 
     private static StudentProfile Profile(string? email, bool? active) =>
         new(null, null, null, null, null, null, email, active, CoordinatorId: "synthetic-owner");
+
+    private sealed class RetirementFixture(Guid studentId) : IActivityRetirementAssignmentLookup, IActivityRetirementExecutor
+    {
+        public AssignmentBusinessContext? Business { get; private set; }
+        public Task<Guid?> FindStudentIdAsync(Guid actorId, Guid assignmentId, CancellationToken token) =>
+            Task.FromResult<Guid?>(studentId);
+        public Task<ActivityRetirementResult> ExecuteAsync(ActivityRetirementRequest request,
+            AssignmentBusinessContext business, CancellationToken token)
+        {
+            Business = business;
+            return Task.FromResult(new ActivityRetirementResult("retired"));
+        }
+    }
 
     private sealed class Fixture : IStudentDirectoryRepository, IAssignmentOwnerLookup,
         IUserAccountRepository, ICoverageAuthorizationReader, ISecurityEventSink, IClock
