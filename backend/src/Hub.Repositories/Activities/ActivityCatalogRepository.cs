@@ -50,22 +50,33 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
     public async Task<ActivityConfigurationWriteResult> UpdateTemplateAsync(Guid id, byte[] expectedVersion,
         ActivityTemplateView template, ActivityCriterion criterion, Guid actorId, CancellationToken cancellationToken)
     {
-        var activity = await db.CatalogActivities.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
-        if (activity is null) return ActivityConfigurationWriteResult.NotFound;
+        if (db.ChangeTracker.HasChanges()) throw new InvalidOperationException("El contexto contiene cambios pendientes.");
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var locked = await LockEditableAsync(id, cancellationToken);
+        if (locked.Error is { } error) return error;
+        var activity = locked.Activity!;
         if (!activity.Version.SequenceEqual(expectedVersion)) return ActivityConfigurationWriteResult.Conflict;
         if (!ActivityTemplateRules.IsValid(template, criterion, activity.SpecialProperties)) return ActivityConfigurationWriteResult.Invalid;
         db.Entry(activity).Property(item => item.Version).OriginalValue = expectedVersion;
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         activity.UpdateActivityConfiguration(JsonSerializer.Serialize(template, options), JsonSerializer.Serialize(new[] { criterion }, options), actorId, clock.UtcNow);
-        try { await db.SaveChangesAsync(cancellationToken); return ActivityConfigurationWriteResult.Saved; }
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return ActivityConfigurationWriteResult.Saved;
+        }
         catch (DbUpdateConcurrencyException) { db.ChangeTracker.Clear(); return ActivityConfigurationWriteResult.Conflict; }
     }
 
     public async Task<ActivityConfigurationWriteResult> UpdateAsync(Guid id, byte[] expectedVersion,
         string specialProperties, string criteria, Guid actorId, CancellationToken cancellationToken)
     {
-        var activity = await db.CatalogActivities.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
-        if (activity is null) return ActivityConfigurationWriteResult.NotFound;
+        if (db.ChangeTracker.HasChanges()) throw new InvalidOperationException("El contexto contiene cambios pendientes.");
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var locked = await LockEditableAsync(id, cancellationToken);
+        if (locked.Error is { } error) return error;
+        var activity = locked.Activity!;
         if (!activity.Version.SequenceEqual(expectedVersion)) return ActivityConfigurationWriteResult.Conflict;
         if (!ActivityConfigurationRules.IsValid(activity.SpecialProperties, specialProperties))
             return ActivityConfigurationWriteResult.Invalid;
@@ -76,6 +87,7 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return ActivityConfigurationWriteResult.Saved;
         }
         catch (DbUpdateConcurrencyException)
@@ -83,6 +95,28 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
             db.ChangeTracker.Clear();
             return ActivityConfigurationWriteResult.Conflict;
         }
+    }
+
+    private async Task<(CatalogActivity? Activity, ActivityConfigurationWriteResult? Error)> LockEditableAsync(
+        Guid id, CancellationToken cancellationToken)
+    {
+        // Solo se usa para identificar el tipo; se relee después de adquirir los bloqueos.
+        var initial = await db.CatalogActivities.FromSqlInterpolated(
+            $"SELECT * FROM [CATALOG_ACTIVITY] WITH (READUNCOMMITTED) WHERE [Id] = {id}")
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (initial is null) return (null, ActivityConfigurationWriteResult.NotFound);
+        var type = await db.ActivityTypes.FromSqlInterpolated(
+            $"SELECT * FROM [ACTIVITY_TYPE] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {initial.TypeId}")
+            .AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (type is null) return (null, ActivityConfigurationWriteResult.Conflict);
+        var activity = await db.CatalogActivities.FromSqlInterpolated(
+            $"SELECT * FROM [CATALOG_ACTIVITY] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id}")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (activity is null || activity.TypeId != initial.TypeId) return (null, ActivityConfigurationWriteResult.Conflict);
+        if (await db.ActivityAssignments.AsNoTracking().AnyAsync(
+            x => x.ActivityId == id && x.Status == (int)Hub.Models.RouteAssignments.ActivityAssignmentStatus.Active, cancellationToken))
+            return (null, ActivityConfigurationWriteResult.Assigned);
+        return (activity, null);
     }
 
     public async Task<long> ReserveGenerationAsync(Guid typeId, CancellationToken cancellationToken)

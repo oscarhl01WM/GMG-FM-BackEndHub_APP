@@ -10,9 +10,9 @@ public sealed class CreateRouteServiceTests
     private static readonly Guid Actor = Guid.NewGuid();
 
     [Theory]
-    [InlineData(true, "created", true)]
+    [InlineData(true, "repetition_not_allowed", false)]
     [InlineData(false, "repetition_not_allowed", false)]
-    public async Task RepeatedActivityRequiresPlaceholderType(bool placeholder, string expected, bool writes)
+    public async Task RepeatedActivityIsRejectedRegardlessOfPlaceholder(bool placeholder, string expected, bool writes)
     {
         var store = new FakeRouteStore { Placeholder = placeholder };
         var input = new RouteWriteInput("Ruta", [new(ActivityId, 1), new(ActivityId, 2)], []);

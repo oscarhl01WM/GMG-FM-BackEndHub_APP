@@ -61,15 +61,17 @@ public sealed class RoutesControllerTests
         var options = Assert.IsType<OkObjectResult>(await controller.Activities(CancellationToken.None));
         var activity = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<RouteActivityOption>>(options.Value));
         Assert.True(activity.IsPlaceholder);
-        var result = await controller.Create(new("Ruta", [new(Store.ActivityId, 1), new(Store.ActivityId, 2)], []), CancellationToken.None);
+        var result = await controller.Create(new("Ruta", [new(Store.ActivityId, 1)], []), CancellationToken.None);
         Assert.IsType<CreatedAtActionResult>(result);
         Assert.True(store.Created);
     }
 
-    [Fact]
-    public async Task CreationRejectsMissingActorAndForbiddenRepetition()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreationRejectsMissingActorAndForbiddenRepetition(bool placeholder)
     {
-        var store = new Store();
+        var store = new Store { Placeholder = placeholder };
         var input = new RouteWriteInput("Ruta", [new(Store.ActivityId, 1), new(Store.ActivityId, 2)], []);
         Assert.IsType<UnauthorizedResult>(await Create(store, null).Create(input, CancellationToken.None));
         var conflict = Assert.IsType<ConflictObjectResult>(await Create(store, "Coordination").Create(input, CancellationToken.None));

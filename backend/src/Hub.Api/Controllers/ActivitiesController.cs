@@ -87,6 +87,7 @@ public sealed class ActivitiesController(IActivityCatalogRepository catalog, Syn
                 ActivityConfigurationWriteResult.Saved => NoContent(),
                 ActivityConfigurationWriteResult.NotFound => NotFound(new { code = "not_found", message = "No se encontró la actividad." }),
                 ActivityConfigurationWriteResult.Conflict => Conflict(new { code = "conflict", message = "La actividad cambió. Recarga y vuelve a intentarlo." }),
+                ActivityConfigurationWriteResult.Assigned => Conflict(new { code = "activity_assigned", message = "La actividad tiene asignaciones vigentes y no puede editarse." }),
                 _ => BadRequest(new { code = "invalid_configuration", message = "Revisa las propiedades configuradas." })
             };
         }

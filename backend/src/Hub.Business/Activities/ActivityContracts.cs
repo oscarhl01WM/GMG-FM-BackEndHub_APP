@@ -66,7 +66,7 @@ public sealed record ActivityDetail(Guid Id, Guid TypeId, string TypeName, strin
     public IReadOnlyList<string> ConfigurationIssues { get; init; } = [];
 }
 
-public enum ActivityConfigurationWriteResult { Saved, NotFound, Invalid, Conflict }
+public enum ActivityConfigurationWriteResult { Saved, NotFound, Invalid, Conflict, Assigned }
 
 /// <summary>Plantilla de actividad que permanece independiente del tipo de origen.</summary>
 public sealed record ActivityTemplateView(int SchemaVersion, IReadOnlyList<SpecialPropertyView> SpecialProperties,

@@ -44,6 +44,10 @@ public interface IStudentProfileReader
     Task<StudentProfile> ReadDirectoryAsync(string hubspotDealId, string hubspotContactId,
         CancellationToken cancellationToken);
 
+    /// <summary>Lee los datos mínimos para buscar y seleccionar negocios por nombre o correo.</summary>
+    Task<StudentProfile> ReadSelectionAsync(string hubspotDealId, string hubspotContactId,
+        CancellationToken cancellationToken) => ReadAsync(hubspotDealId, hubspotContactId, cancellationToken);
+
     Task<StudentProfile> ReadAsync(string hubspotDealId, string hubspotContactId,
         CancellationToken cancellationToken);
 }

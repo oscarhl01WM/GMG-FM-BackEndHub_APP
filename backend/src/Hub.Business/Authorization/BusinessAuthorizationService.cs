@@ -16,24 +16,7 @@ public sealed class BusinessAuthorizationService(
         BusinessAuthorizationContext context,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentException.ThrowIfNullOrWhiteSpace(context.TargetType);
-        if (context.TargetType.Length > 80) throw new ArgumentOutOfRangeException(nameof(context));
-        if (context.Action == ProtectedBusinessAction.Mutate && context.BusinessId is null)
-            throw new ArgumentException("Una mutación debe identificar el negocio.", nameof(context));
-
-        var actor = context.ActorAccountId == Guid.Empty
-            ? null
-            : await accounts.FindByIdAsync(context.ActorAccountId, cancellationToken);
-        UserAccount? owner = null;
-        if (context.OwnerAccountId is Guid ownerId)
-        {
-            owner = ownerId == actor?.Id
-                ? actor
-                : await accounts.FindByIdAsync(ownerId, cancellationToken);
-        }
-
-        var decision = await EvaluateAsync(context, actor, owner, cancellationToken);
+        var (actor, decision) = await EvaluateContextAsync(context, cancellationToken);
         if (context.Action == ProtectedBusinessAction.Mutate || !decision.Allowed)
         {
             var action = context.Action == ProtectedBusinessAction.Read
@@ -51,6 +34,54 @@ public sealed class BusinessAuthorizationService(
         }
 
         return decision;
+    }
+
+    /// <summary>Evalúa una mutación sin guardar eventos antes de la transacción del llamador.</summary>
+    /// <remarks>El llamador debe registrar la decisión permitida con la mutación y las denegaciones de forma durable.</remarks>
+    public async Task<AuthorizationDecision> EvaluateForTransactionAsync(
+        BusinessAuthorizationContext context,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Action != ProtectedBusinessAction.Mutate)
+            throw new ArgumentException("La evaluación transaccional requiere una mutación.", nameof(context));
+        var (_, decision) = await EvaluateContextAsync(context, cancellationToken);
+        return decision;
+    }
+
+    /// <summary>Evalúa lectura bajo los bloqueos del llamador, sin guardar eventos anticipadamente.</summary>
+    public async Task<AuthorizationDecision> EvaluateReadForTransactionAsync(
+        BusinessAuthorizationContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Action != ProtectedBusinessAction.Read)
+            throw new ArgumentException("La evaluación requiere una lectura.", nameof(context));
+        var (_, decision) = await EvaluateContextAsync(context, cancellationToken);
+        return decision;
+    }
+
+    private async Task<(UserAccount? Actor, AuthorizationDecision Decision)> EvaluateContextAsync(
+        BusinessAuthorizationContext context,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(context.TargetType);
+        if (context.TargetType.Length > 80) throw new ArgumentOutOfRangeException(nameof(context));
+        if (context.Action == ProtectedBusinessAction.Mutate && context.BusinessId is null)
+            throw new ArgumentException("Una mutación debe identificar el negocio.", nameof(context));
+
+        var actor = context.ActorAccountId == Guid.Empty
+            ? null
+            : await accounts.FindByIdAsync(context.ActorAccountId, cancellationToken);
+        UserAccount? owner = null;
+        if (context.OwnerAccountId is Guid ownerId)
+        {
+            owner = ownerId == actor?.Id
+                ? actor
+                : await accounts.FindByIdAsync(ownerId, cancellationToken);
+        }
+
+        return (actor, await EvaluateAsync(context, actor, owner, cancellationToken));
     }
 
     private async Task<AuthorizationDecision> EvaluateAsync(

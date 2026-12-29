@@ -34,4 +34,11 @@ public sealed class RouteVersion
 
     /// <summary>Modifica la disponibilidad sin alterar la composición.</summary>
     public void SetStatus(bool active) => IsActive = active;
+
+    /// <summary>Actualiza el nombre sin cambiar la identidad ni el número de la versión.</summary>
+    public void SetName(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        Name = name;
+    }
 }
