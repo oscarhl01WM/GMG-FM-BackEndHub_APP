@@ -19,9 +19,6 @@ public sealed record AssignmentCatalogActivity(
     bool HasValidConfiguration,
     string Revision);
 
-/// <summary>Estado de seguimiento externo de una asignación concreta.</summary>
-public sealed record ActivityResultStatus(Guid ActivityAssignmentId, bool IsApproved, string Revision);
-
 /// <summary>Asociaciones vigentes de un único negocio y revisión de la fuente.</summary>
 public sealed record ExistingAssignmentsSnapshot(
     Guid StudentId,
@@ -46,17 +43,6 @@ public interface IExistingActivityAssignmentSource
 {
     Task<ExistingAssignmentsSnapshot> FindActiveAsync(Guid studentId, CancellationToken cancellationToken);
 }
-
-/// <summary>Consulta aprobación verificable sin inferirla cuando la fuente no responde.</summary>
-public interface IActivityApprovalSource
-{
-    Task<IReadOnlyList<ActivityResultStatus>> FindAsync(
-        Guid studentId, IReadOnlyCollection<Guid> assignmentIds, CancellationToken cancellationToken);
-}
-
-/// <summary>Proveedor local que mantiene bloqueados los datos de aprobación hasta terminar la transacción SQL actual.</summary>
-/// <remarks>Debe usar el mismo contexto y transacción del llamador, respetar el orden de bloqueos y no realizar E/S remota.</remarks>
-public interface ITransactionalActivityApprovalSource : IActivityApprovalSource { }
 
 /// <summary>Obtiene el contexto del negocio actual sin exponer operaciones de escritura CRM.</summary>
 public interface IAssignmentBusinessContextSource

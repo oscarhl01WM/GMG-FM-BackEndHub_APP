@@ -48,5 +48,21 @@ public sealed class ManualCandidateSnapshotTests
             snapshot.GetPage(Actor, true, snapshot.Token, Route, Unit, "route", "candidates", 0, 20)).Code);
     }
 
+    [Fact]
+    public void PaginatesExistingAndNewCandidatesEvenWhenOnlyNewCandidatesRemain()
+    {
+        var newItems = new[] { new ManualNewCandidateView(Guid.NewGuid(), "A", "Gira", null, "v1", null),
+            new ManualNewCandidateView(Guid.NewGuid(), "B", "Gira", null, "v2", null) };
+        var snapshot = new ManualCandidateSnapshot(Guid.NewGuid(), Actor, Route, Unit, "route", "candidates", [Candidate(null)], newItems);
+        var first = snapshot.GetPage(Actor, true, snapshot.Token, Route, Unit, "route", "candidates", 1, 1);
+        var second = snapshot.GetPage(Actor, true, snapshot.Token, Route, Unit, "route", "candidates", 2, 1);
+        Assert.Single(first.Items);
+        Assert.Single(first.NewActivities);
+        Assert.Equal(2, first.NextPage);
+        Assert.Empty(second.Items);
+        Assert.Single(second.NewActivities);
+        Assert.Null(second.NextPage);
+    }
+
     private static ManualRouteCandidateView Candidate(string? label) => new(Guid.NewGuid(), "Excel", "Curso", null, false, label);
 }

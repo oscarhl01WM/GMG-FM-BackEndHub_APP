@@ -63,7 +63,7 @@ public sealed class SqlStudentRouteQuery(HubDbContext db, IEnumerable<IAssignmen
         if (current is null || current.Id != route.Id || !current.Version.SequenceEqual(route.Version)) return new("route_changed");
         var names = linked.ToDictionary(x => x.UnitId, x => x.Name);
         var units = activities.Select(x => new StudentRouteUnitView(x.Id, x.Name, names.GetValueOrDefault(x.Id)))
-            .Concat(requirements.Select(x => new StudentRouteUnitView(x.Id, x.Name, names.GetValueOrDefault(x.Id)))).ToArray();
+            .Concat(requirements.Select(x => new StudentRouteUnitView(x.Id, x.Name, names.GetValueOrDefault(x.Id), true))).ToArray();
         await transaction.CommitAsync(token);
         return new("ok", new StudentRouteView(route.Id, route.RouteVersionId, Convert.ToBase64String(route.Version), version.Name, version.VersionNumber, canEdit, units));
     }

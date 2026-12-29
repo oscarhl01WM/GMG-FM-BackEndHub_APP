@@ -25,7 +25,7 @@ public sealed class RouteAssignmentReviewService(
     IRouteSelectionStore selections, IRoutePreviewRepository previews, IRouteStore routes,
     IRouteAssignmentVersionSource versions, IRouteAssignmentCatalogSource catalog,
     IExistingActivityAssignmentSource assignments, IActivityCatalogRepository activityDetails,
-    IEnumerable<IAssignmentBusinessContextSource> businessSources, IEnumerable<IActivityApprovalSource> approvalSources,
+    IEnumerable<IAssignmentBusinessContextSource> businessSources,
     IStudentRouteQuery studentRoutes, IStudentDirectoryRepository students, IStudentProfileReader profiles,
     IRouteAssignmentPreviewAuthorizer mutationAccess, BusinessAuthorizationService authorization,
     RouteMatchingService matcher, IClock clock)
@@ -37,8 +37,7 @@ public sealed class RouteAssignmentReviewService(
             request.ExcludedActivityIds is null || request.ExcludedActivityIds.Contains(Guid.Empty))
             throw new RoutePreviewException("invalid_input");
         var providers = businessSources.ToArray();
-        var approvalProviders = approvalSources.ToArray();
-        if (providers.Length != 1 || approvalProviders.Length > 1) throw new RoutePreviewException("dependency_unavailable");
+        if (providers.Length != 1) throw new RoutePreviewException("dependency_unavailable");
         var selection = await selections.FindForActorAsync(request.ActorId, request.SelectionId, token);
         if (selection is null) throw new RoutePreviewException("selection_unavailable");
         if (selection.Revision != request.SelectionRevision) throw new RoutePreviewException("selection_changed");
@@ -47,7 +46,7 @@ public sealed class RouteAssignmentReviewService(
         var route = await routes.FindAsync(request.RouteVersionId, token) ?? throw new RoutePreviewException("route_not_found");
         var concreteIds = route.Activities.Select(x => x.ActivityId).ToHashSet();
         var previewService = new RoutePreviewService(providers[0], new ReadPreviewAuthorizer(authorization), versions,
-            catalog, assignments, approvalProviders.SingleOrDefault(), matcher);
+            catalog, assignments, matcher);
         var drafts = new List<RoutePreviewDraft>();
         var omissions = new List<ReviewOmission>();
         var existingByStudent = new Dictionary<Guid, ExistingAssignmentsSnapshot>();

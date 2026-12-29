@@ -11,7 +11,7 @@ public sealed class RouteMatchingTests
     private static readonly DateTimeOffset AssignedAt = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void MatchesConcreteFirstThenApprovedAndOldestIntoOrderedRequirements()
+    public void ReusesConcreteAndLeavesEveryReservedUnitPending()
     {
         var concrete = Unit(ConcreteActivity);
         var earlyRequirement = Requirement(1);
@@ -26,40 +26,42 @@ public sealed class RouteMatchingTests
         Assert.Equal(3, result.Units.Count);
         Assert.Equal(concreteAssignment.AssignmentId, result.Units[0].ActivityAssignmentId);
         Assert.Equal(earlyRequirement.UnitId, result.Units[1].UnitId);
-        Assert.Equal(laterApproved.AssignmentId, result.Units[1].ActivityAssignmentId);
+        Assert.Equal(RouteUnitDisposition.Pending, result.Units[1].Disposition);
+        Assert.Null(result.Units[1].ActivityAssignmentId);
         Assert.Equal(laterRequirement.UnitId, result.Units[2].UnitId);
-        Assert.Equal(olderNotApproved.AssignmentId, result.Units[2].ActivityAssignmentId);
-        Assert.Equal(3, result.Units.Select(x => x.ActivityAssignmentId).Distinct().Count());
+        Assert.Equal(RouteUnitDisposition.Pending, result.Units[2].Disposition);
+        Assert.Null(result.Units[2].ActivityAssignmentId);
+        Assert.Empty(result.ApprovalRevisions);
     }
 
     [Fact]
-    public void UsesOldestRegardlessOfOtherStatesWhenNoneIsApproved()
+    public void ReservedUnitStaysPendingEvenWhenCandidatesAreNotApproved()
     {
         var oldest = Candidate(Guid.NewGuid(), 1, approved: false);
         var newer = Candidate(Guid.NewGuid(), 2, approved: false);
         var result = Match([], [Requirement(1)], [newer, oldest]);
-        Assert.Equal(oldest.AssignmentId, Assert.Single(result.Units).ActivityAssignmentId);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Units).Disposition);
     }
 
     [Fact]
-    public void SelectsOldestApprovedBeforeOlderUnapprovedCandidate()
+    public void ReservedUnitStaysPendingEvenWhenCandidatesAreApproved()
     {
         var notApproved = Candidate(Guid.NewGuid(), 1, approved: false);
         var approvedOlder = Candidate(Guid.NewGuid(), 2, approved: true);
         var approvedNewer = Candidate(Guid.NewGuid(), 3, approved: true);
         var result = Match([], [Requirement(1)], [approvedNewer, notApproved, approvedOlder]);
-        Assert.Equal(approvedOlder.AssignmentId, Assert.Single(result.Units).ActivityAssignmentId);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Units).Disposition);
     }
 
     [Fact]
-    public void BreaksEqualApprovalAndTimeTiesByCanonicalAssignmentId()
+    public void ReservedUnitDoesNotSelectAmongEquallyEligibleCandidates()
     {
         var first = Candidate(Guid.NewGuid(), 1, approved: true) with
         { AssignmentId = Guid.Parse("00000000-0000-0000-0000-000000000001") };
         var second = Candidate(Guid.NewGuid(), 1, approved: true) with
         { AssignmentId = Guid.Parse("00000000-0000-0000-0000-000000000002") };
         var result = Match([], [Requirement(1)], [second, first]);
-        Assert.Equal(first.AssignmentId, Assert.Single(result.Units).ActivityAssignmentId);
+        Assert.Null(Assert.Single(result.Units).ActivityAssignmentId);
     }
 
     [Fact]
@@ -82,11 +84,11 @@ public sealed class RouteMatchingTests
     }
 
     [Fact]
-    public void HiddenExistingActivityCanFillRequirement()
+    public void HiddenExistingActivityDoesNotFillRequirementAutomatically()
     {
         var hidden = Candidate(Guid.NewGuid(), 1, approved: true) with { AvailableForSelection = false };
         var result = Match([], [Requirement(1)], [hidden]);
-        Assert.Equal(hidden.AssignmentId, Assert.Single(result.Units).ActivityAssignmentId);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Units).Disposition);
     }
 
     [Fact]
@@ -109,11 +111,10 @@ public sealed class RouteMatchingTests
     }
 
     [Fact]
-    public void MissingApprovalFailsClosedOnlyWhenAnEligibleCandidateNeedsOrdering()
+    public void ReservedUnitDoesNotRequireApprovalEvenWithEligibleCandidates()
     {
         var noApproval = Candidate(Guid.NewGuid(), 1, approved: true) with { Approval = null };
-        var error = Assert.Throws<RouteMatchingException>(() => Match([], [Requirement(1)], [noApproval]));
-        Assert.Equal("approval_unavailable", error.Code);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(Match([], [Requirement(1)], [noApproval]).Units).Disposition);
         Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(Match([], [Requirement(1)], []).Units).Disposition);
     }
 
@@ -127,13 +128,12 @@ public sealed class RouteMatchingTests
     }
 
     [Fact]
-    public void CapturesRevisionsOfAllCandidatesConsideredForOrdering()
+    public void DoesNotCaptureApprovalRevisionsForReservedUnits()
     {
         var first = Candidate(Guid.NewGuid(), 1, approved: true) with { Approval = new(true, "rev-a") };
         var second = Candidate(Guid.NewGuid(), 2, approved: false) with { Approval = new(false, "rev-b") };
         var result = Match([], [Requirement(1)], [first, second]);
-        Assert.Equal("rev-a", result.ApprovalRevisions[first.AssignmentId]);
-        Assert.Equal("rev-b", result.ApprovalRevisions[second.AssignmentId]);
+        Assert.Empty(result.ApprovalRevisions);
     }
 
     [Fact]

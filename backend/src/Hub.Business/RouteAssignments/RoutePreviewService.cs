@@ -32,7 +32,6 @@ public sealed class RoutePreviewService(
     IRouteAssignmentVersionSource versions,
     IRouteAssignmentCatalogSource catalog,
     IExistingActivityAssignmentSource assignments,
-    IActivityApprovalSource? approvals,
     RouteMatchingService matcher)
 {
     public async Task<RoutePreviewDraft> PreviewAsync(RoutePreviewRequest request, CancellationToken cancellationToken)
@@ -106,30 +105,7 @@ public sealed class RoutePreviewService(
             string.IsNullOrWhiteSpace(snapshot.Revision)) throw new RoutePreviewException("assignments_unavailable");
         if (snapshot.Assignments.Any(x => x is null || x.StudentId != request.StudentId))
             throw new RoutePreviewException("business_mismatch");
-        var candidates = snapshot.Assignments.Select(x => x with { Approval = null }).ToArray();
-        var excluded = request.ExcludedActivityIds.ToHashSet();
-        var concrete = units.Where(x => !excluded.Contains(x.ActivityId)).Select(x => x.ActivityId).ToHashSet();
-        var requirementTypes = route.Requirements.Select(x => x.TypeId).ToHashSet();
-        var needingApproval = candidates.Where(x => x.IsActive && !excluded.Contains(x.ActivityId) &&
-            !concrete.Contains(x.ActivityId) && requirementTypes.Contains(x.TypeId)).Select(x => x.AssignmentId).Distinct().ToArray();
-        if (needingApproval.Length > 0)
-        {
-            if (approvals is null) throw new RoutePreviewException("approval_unavailable");
-            IReadOnlyList<ActivityResultStatus> states;
-            try { states = await approvals.FindAsync(request.StudentId, needingApproval, token); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
-            catch (Exception) { throw new RoutePreviewException("approval_unavailable"); }
-            if (states is null || states.Any(x => x is null) || states.Count != needingApproval.Length ||
-                states.Any(x => string.IsNullOrWhiteSpace(x.Revision)) ||
-                states.GroupBy(x => x.ActivityAssignmentId).Any(x => x.Count() != 1))
-                throw new RoutePreviewException("approval_unavailable");
-            var byId = states.ToDictionary(x => x.ActivityAssignmentId);
-            if (needingApproval.Any(id => !byId.ContainsKey(id))) throw new RoutePreviewException("approval_unavailable");
-            candidates = candidates.Select(x => byId.TryGetValue(x.AssignmentId, out var state)
-                ? x with { Approval = new(state.IsApproved, state.Revision) } : x).ToArray();
-        }
-
-        var match = matcher.Match(new(request.StudentId, units, route.Requirements, candidates, request.ExcludedActivityIds));
+        var match = matcher.Match(new(request.StudentId, units, route.Requirements, snapshot.Assignments, request.ExcludedActivityIds));
         return new(request.ActorId, request.StudentId, route.VersionId, route.Version, business.Revision, snapshot.Revision,
             new ReadOnlyDictionary<Guid, string>(catalogRevisions), match, excludedActivityIds);
     }

@@ -8,6 +8,7 @@ namespace Hub.Api.Controllers;
 
 public sealed record ConfirmRouteAssignmentInput(bool? ConfirmReplacements);
 public sealed record ManualRouteLinkInput(Guid ActivityAssignmentId, string ExpectedVersion);
+public sealed record ManualRouteNewActivityInput(Guid ActivityId, string ExpectedVersion, string ExpectedCatalogVersion);
 
 [ApiController]
 [Authorize(Roles = nameof(UserRole.SuperAdmin) + "," + nameof(UserRole.Coordination))]
@@ -128,6 +129,18 @@ public sealed class RouteAssignmentsController(
         catch (Exception) { return Unavailable("source_unavailable"); }
     }
 
+    [HttpPost("route-assignments/{routeAssignmentId:guid}/units/{unitId:guid}/activity-link")]
+    public async Task<IActionResult> AssignAndLink(Guid routeAssignmentId, Guid unitId,
+        [FromBody] ManualRouteNewActivityInput? input, CancellationToken cancellationToken)
+    {
+        if (!TryActor(out var actorId)) return Unauthorized();
+        if (input is null || input.ActivityId == Guid.Empty || string.IsNullOrWhiteSpace(input.ExpectedVersion) ||
+            string.IsNullOrWhiteSpace(input.ExpectedCatalogVersion))
+            return BadRequest(new { code = "invalid_input", message = "Revisa la solicitud." });
+        return await ChangeLink(new(actorId, routeAssignmentId, unitId, input.ExpectedVersion, null,
+            input.ActivityId, input.ExpectedCatalogVersion), cancellationToken);
+    }
+
     [HttpDelete("route-assignments/{routeAssignmentId:guid}/units/{unitId:guid}/activity-link")]
     public async Task<IActionResult> Unlink(Guid routeAssignmentId, Guid unitId, CancellationToken cancellationToken)
     {
@@ -153,7 +166,9 @@ public sealed class RouteAssignmentsController(
                 "permission_denied" => StatusCode(403, new { code, message = "No tiene permiso para modificar la ruta." }),
                 "not_found" or "unit_not_found" => NotFound(new { code, message = "No se encontró la unidad." }),
                 "route_changed" or "route_not_active" or "unit_already_linked" or "link_changed" or
-                    "activity_unavailable" or "activity_incompatible" or "activity_already_linked" =>
+                    "activity_unavailable" or "activity_incompatible" or "activity_already_linked" or
+                    "activity_already_assigned" or "activity_requires_concrete_unit" or "catalog_changed" or
+                    "route_activity_hidden" or "activity_configuration_invalid" =>
                     Conflict(new { code, message = "La ruta o la actividad cambiaron. Actualiza la información." }),
                 _ => Unavailable(code)
             };

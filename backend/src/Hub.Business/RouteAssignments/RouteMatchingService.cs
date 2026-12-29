@@ -16,9 +16,7 @@ public sealed class RouteMatchingService
 
         var excluded = input.ExcludedActivityIds.ToHashSet();
         var candidates = input.Candidates.Where(x => x.IsActive && !excluded.Contains(x.ActivityId)).ToArray();
-        var usedAssignments = new HashSet<Guid>();
         var proposals = new List<RouteUnitProposal>();
-        var revisions = new Dictionary<Guid, string>();
 
         foreach (var unit in input.Activities.OrderBy(x => x.Position))
         {
@@ -32,31 +30,14 @@ public sealed class RouteMatchingService
             var candidate = candidates.SingleOrDefault(x => x.ActivityId == unit.ActivityId);
             if (candidate is not null && candidate.TypeId != unit.TypeId)
                 throw new RouteMatchingException("activity_type_mismatch");
-            if (candidate is not null) usedAssignments.Add(candidate.AssignmentId);
             proposals.Add(new(RouteUnitKind.Activity, unit.UnitId, unit.Position, unit.ActivityId,
                 candidate?.AssignmentId, candidate is null ? RouteUnitDisposition.Create : RouteUnitDisposition.Reuse));
         }
 
         foreach (var unit in input.Requirements.OrderBy(x => x.Position))
-        {
-            var eligible = candidates.Where(x => x.TypeId == unit.TypeId && !usedAssignments.Contains(x.AssignmentId)).ToArray();
-            foreach (var candidate in eligible)
-            {
-                if (candidate.Approval is null || string.IsNullOrWhiteSpace(candidate.Approval.Revision))
-                    throw new RouteMatchingException("approval_unavailable");
-                revisions[candidate.AssignmentId] = candidate.Approval.Revision;
-            }
+            proposals.Add(new(RouteUnitKind.Requirement, unit.UnitId, unit.Position, null, null, RouteUnitDisposition.Pending));
 
-            var selected = eligible.OrderByDescending(x => x.Approval!.IsApproved)
-                .ThenBy(x => x.AssignedAtUtc)
-                .ThenBy(x => x.AssignmentId.ToString("D"), StringComparer.Ordinal)
-                .FirstOrDefault();
-            if (selected is not null) usedAssignments.Add(selected.AssignmentId);
-            proposals.Add(new(RouteUnitKind.Requirement, unit.UnitId, unit.Position, selected?.ActivityId,
-                selected?.AssignmentId, selected is null ? RouteUnitDisposition.Pending : RouteUnitDisposition.Reuse));
-        }
-
-        return new(proposals.AsReadOnly(), new ReadOnlyDictionary<Guid, string>(revisions));
+        return new(proposals.AsReadOnly(), new ReadOnlyDictionary<Guid, string>(new Dictionary<Guid, string>()));
     }
 
     private static void Validate(RouteMatchingInput input)

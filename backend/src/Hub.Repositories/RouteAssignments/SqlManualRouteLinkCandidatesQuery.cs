@@ -2,10 +2,13 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Hub.Business.Authorization;
+using Hub.Business.Activities;
+using Hub.Business.ActivityTypes;
 using Hub.Business.Identity;
 using Hub.Business.RouteAssignments;
 using Hub.Models.Enums;
 using Hub.Models.Identity;
+using Hub.Models.Activities;
 using Hub.Models.RouteAssignments;
 using Hub.Repositories.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -45,7 +48,9 @@ public sealed class SqlManualRouteLinkCandidatesQuery(
                                    join activity in db.CatalogActivities.AsNoTracking() on unit.ActivityId equals activity.Id
                                    where unit.RouteVersionId == identity.RouteVersionId
                                    select activity.TypeId).Distinct().ToArrayAsync(token);
-        var typeIds = candidateTypes.Concat(concreteTypes).Distinct().OrderBy(x => x).ToArray();
+        var requirementTypes = await db.RouteVersionRequirements.AsNoTracking().Where(x => x.RouteVersionId == identity.RouteVersionId)
+            .Select(x => x.ActivityTypeId).Distinct().ToArrayAsync(token);
+        var typeIds = candidateTypes.Concat(concreteTypes).Concat(requirementTypes).Distinct().OrderBy(x => x).ToArray();
 
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, token);
         var actorExists = await SqlRouteAuthorizationLocks.AcquireAsync(db, request.ActorId, [business], token);
@@ -93,6 +98,7 @@ public sealed class SqlManualRouteLinkCandidatesQuery(
             activities.Any(x => !typeIds.Contains(x.TypeId))) return new("candidate_set_changed");
         var requirements = await db.RouteVersionRequirements.AsNoTracking().Where(x => x.RouteVersionId == route.RouteVersionId)
             .OrderBy(x => x.Position).ToArrayAsync(token);
+        if (requirements.Any(x => !typeIds.Contains(x.ActivityTypeId))) return new("candidate_set_changed");
         var version = await db.RouteVersions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == route.RouteVersionId, token);
         if (version is null) return new("route_changed");
         var links = await db.RouteUnitLinks.AsNoTracking().Where(x => x.RouteAssignmentId == route.Id).ToArrayAsync(token);
@@ -110,17 +116,32 @@ public sealed class SqlManualRouteLinkCandidatesQuery(
             x.StudentId, x.ActivityId, x.TypeId, x.AssignedAtUtc, true, x.AvailableForSelection, null),
             x.Name, x.TypeName, x.CreatedAt)).ToArray();
         IReadOnlyList<ManualRouteCandidateView> items;
-        try { items = policy.Find(request.ActorId, true, state, request.UnitId, candidates); }
+        IReadOnlyList<ManualNewCandidateView> newItems;
+        try
+        {
+            items = policy.Find(request.ActorId, true, state, request.UnitId, candidates);
+            var target = requirements.SingleOrDefault(x => x.Id == request.UnitId);
+            var catalog = target is null ? [] : await (from activity in db.CatalogActivities.AsNoTracking()
+                join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
+                where activity.TypeId == target.ActivityTypeId
+                select new { Activity = activity, TypeName = type.Name }).ToArrayAsync(token);
+            var priorIds = target is null ? [] : await db.ActivityAssignments.AsNoTracking().Where(x => x.StudentId == route.StudentId)
+                .Select(x => x.ActivityId).Distinct().ToArrayAsync(token);
+            var newCandidates = catalog.Select(row => new ManualNewCandidateInput(row.Activity.Id, row.Activity.TypeId,
+                row.Activity.Name, row.TypeName, row.Activity.CreatedAt, Convert.ToBase64String(row.Activity.Version),
+                row.Activity.AvailableForSelection, HasValidConfiguration(row.Activity))).ToArray();
+            newItems = policy.FindNew(request.ActorId, true, state, request.UnitId, newCandidates, priorIds);
+        }
         catch (ManualRouteCandidateException error) { return new(error.Code); }
         var routeRevision = Convert.ToBase64String(route.Version);
         var content = JsonSerializer.SerializeToUtf8Bytes(new { request.ActorId, request.RouteAssignmentId, request.UnitId,
-            RouteRevision = routeRevision, Items = items });
+            RouteRevision = routeRevision, Items = items, NewActivities = newItems });
         var digest = SHA256.HashData(content);
         var candidateRevision = Convert.ToBase64String(digest);
         var candidateToken = new Guid(digest.AsSpan(0, 16));
         if (request.CandidateSetToken.HasValue && request.CandidateSetToken != candidateToken) return new("candidate_set_changed");
         var snapshot = new ManualCandidateSnapshot(candidateToken, request.ActorId, route.Id, request.UnitId,
-            routeRevision, candidateRevision, items);
+            routeRevision, candidateRevision, items, newItems);
         var finalDecision = await authorization.EvaluateForTransactionAsync(context, token);
         if (!finalDecision.Allowed || finalDecision.AuthorizationBasis != decision.AuthorizationBasis || finalDecision.CoverageId != decision.CoverageId)
             return new("authorization_unavailable");
@@ -128,5 +149,15 @@ public sealed class SqlManualRouteLinkCandidatesQuery(
             routeRevision, candidateRevision, request.Page, request.PageSize);
         await transaction.CommitAsync(token);
         return new("ok", page);
+    }
+
+    private static bool HasValidConfiguration(CatalogActivity activity)
+    {
+        try
+        {
+            var criteria = ActivityTypeQueryService.ReadCriteria(activity.Criteria);
+            return criteria.Count == 1 && ActivityTemplateRules.IsValid(ActivityTemplateRules.Read(activity.ActivityTemplate), criteria[0], activity.SpecialProperties);
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException) { return false; }
     }
 }

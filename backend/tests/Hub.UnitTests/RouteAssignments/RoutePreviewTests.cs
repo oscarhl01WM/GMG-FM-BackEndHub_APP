@@ -34,7 +34,6 @@ public sealed class RoutePreviewTests
         Assert.Equal(existing.AssignmentId, unit.ActivityAssignmentId);
         Assert.Equal("catalog-revision", result.CatalogRevisions[Activity]);
         Assert.Equal("assignments-revision", result.AssignmentsRevision);
-        Assert.Equal(0, sources.ApprovalCalls);
     }
 
     [Theory]
@@ -53,53 +52,46 @@ public sealed class RoutePreviewTests
     public async Task ReviewOfOnlyRequirementsDoesNotRequireCatalogOrApprovalWithoutCandidates()
     {
         var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]) };
-        var result = await Create(sources, approvals: false).PreviewAsync(Request(), CancellationToken.None);
+        var result = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
         Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Match.Units).Disposition);
         Assert.Equal(0, sources.CatalogCalls);
-        Assert.Equal(0, sources.ApprovalCalls);
     }
 
     [Fact]
-    public async Task RequirementUsesApprovedCandidateAndTracksEveryApprovalRevision()
+    public async Task RequirementStaysPendingWhenExistingActivitiesAreAvailable()
     {
         var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]) };
         var older = Candidate(Guid.NewGuid(), approved: false);
         var approved = Candidate(Guid.NewGuid(), approved: true) with { AssignedAtUtc = older.AssignedAtUtc.AddDays(1) };
         sources.Assignments = [older, approved];
-        sources.Results = [new(older.AssignmentId, false, "r1"), new(approved.AssignmentId, true, "r2")];
 
         var result = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
-        Assert.Equal(approved.AssignmentId, Assert.Single(result.Match.Units).ActivityAssignmentId);
-        Assert.Equal("r1", result.Match.ApprovalRevisions[older.AssignmentId]);
-        Assert.Equal("r2", result.Match.ApprovalRevisions[approved.AssignmentId]);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Match.Units).Disposition);
+        Assert.Null(result.Match.Units[0].ActivityAssignmentId);
+        Assert.Empty(result.Match.ApprovalRevisions);
     }
 
     [Fact]
-    public async Task ChangedApprovalThatSelectsAnotherCandidateRequiresNewReview()
+    public async Task OldReviewWithAutomaticReservedLinkRequiresNewReview()
     {
-        var older = Candidate(Guid.NewGuid(), false);
-        var newer = Candidate(Guid.NewGuid(), false) with { AssignedAtUtc = older.AssignedAtUtc.AddDays(1) };
-        var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]),
-            Assignments = [older, newer], Results = [new(older.AssignmentId, false, "r1"), new(newer.AssignmentId, true, "r1")] };
-        var service = Create(sources);
-        var reviewed = await service.PreviewAsync(Request(), CancellationToken.None);
-        sources.Results = [new(older.AssignmentId, true, "r2"), new(newer.AssignmentId, false, "r2")];
-        var current = await service.PreviewAsync(Request(), CancellationToken.None);
-
-        Assert.Equal(newer.AssignmentId, Assert.Single(reviewed.Match.Units).ActivityAssignmentId);
-        Assert.Equal(older.AssignmentId, Assert.Single(current.Match.Units).ActivityAssignmentId);
+        var candidate = Candidate(Guid.NewGuid(), true);
+        var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]), Assignments = [candidate] };
+        var current = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
+        var oldUnit = current.Match.Units[0] with { ActivityId = candidate.ActivityId,
+            ActivityAssignmentId = candidate.AssignmentId, Disposition = RouteUnitDisposition.Reuse };
+        var oldMatch = current.Match with { Units = [oldUnit], ApprovalRevisions = new Dictionary<Guid, string> { [candidate.AssignmentId] = "old" } };
+        var reviewed = current with { Match = oldMatch };
         Assert.Equal("business_changed", new RouteConfirmationValidator().Validate(new(Actor, reviewed, current, true, null, false)).Code);
     }
 
     [Fact]
-    public async Task MissingApprovalFailsClosedForCandidatesButNotForExcludedActivities()
+    public async Task ReservedUnitDoesNotNeedApprovalWithOrWithoutExclusions()
     {
         var candidate = Candidate(Guid.NewGuid(), approved: true);
         var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]), Assignments = [candidate] };
-        var error = await Assert.ThrowsAsync<RoutePreviewException>(() =>
-            Create(sources, approvals: false).PreviewAsync(Request(), CancellationToken.None));
-        Assert.Equal("approval_unavailable", error.Code);
-        var result = await Create(sources, approvals: false).PreviewAsync(Request([candidate.ActivityId]), CancellationToken.None);
+        var withoutExclusion = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(withoutExclusion.Match.Units).Disposition);
+        var result = await Create(sources).PreviewAsync(Request([candidate.ActivityId]), CancellationToken.None);
         Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Match.Units).Disposition);
     }
 
@@ -172,15 +164,14 @@ public sealed class RoutePreviewTests
     }
 
     [Fact]
-    public async Task RequirementChoosesOldestWhenNoCandidateIsApproved()
+    public async Task RequirementRemainsPendingWhenNoCandidateIsApproved()
     {
         var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]) };
         var older = Candidate(Guid.NewGuid(), false);
         var newer = Candidate(Guid.NewGuid(), false) with { AssignedAtUtc = older.AssignedAtUtc.AddDays(1) };
         sources.Assignments = [newer, older];
-        sources.Results = [new(older.AssignmentId, false, "r1"), new(newer.AssignmentId, false, "r2")];
         var result = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
-        Assert.Equal(older.AssignmentId, Assert.Single(result.Match.Units).ActivityAssignmentId);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Match.Units).Disposition);
     }
 
     [Fact]
@@ -202,37 +193,15 @@ public sealed class RoutePreviewTests
         sources.Assignments = [Candidate(Guid.NewGuid(), true) with { StudentId = Guid.NewGuid() }];
         var error = await Assert.ThrowsAsync<RoutePreviewException>(() => Create(sources).PreviewAsync(Request(), CancellationToken.None));
         Assert.Equal("business_mismatch", error.Code);
-        Assert.Equal(0, sources.ApprovalCalls);
     }
 
     [Fact]
-    public async Task MissingAuthoritativeApprovalDoesNotTrustCandidateData()
+    public async Task ExistingCandidateDoesNotRequireAuthoritativeApproval()
     {
         var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]) };
         sources.Assignments = [Candidate(Guid.NewGuid(), true)];
-        var error = await Assert.ThrowsAsync<RoutePreviewException>(() => Create(sources).PreviewAsync(Request(), CancellationToken.None));
-        Assert.Equal("approval_unavailable", error.Code);
-        Assert.Equal(1, sources.ApprovalCalls);
-    }
-
-    [Fact]
-    public async Task ApprovalProviderFailureReportsApprovalUnavailableWithoutLeakingDetails()
-    {
-        var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]),
-            Assignments = [Candidate(Guid.NewGuid(), true)], ApprovalFailure = new InvalidOperationException("internal details") };
-        var error = await Assert.ThrowsAsync<RoutePreviewException>(() => Create(sources).PreviewAsync(Request(), CancellationToken.None));
-        Assert.Equal("approval_unavailable", error.Code);
-        Assert.DoesNotContain("internal details", error.Message);
-    }
-
-    [Fact]
-    public async Task CancelledApprovalReadPropagatesCancellation()
-    {
-        using var cancellation = new CancellationTokenSource();
-        cancellation.Cancel();
-        var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]),
-            Assignments = [Candidate(Guid.NewGuid(), true)], ApprovalFailure = new OperationCanceledException(cancellation.Token) };
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Create(sources).PreviewAsync(Request(), cancellation.Token));
+        var result = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
+        Assert.Equal(RouteUnitDisposition.Pending, Assert.Single(result.Match.Units).Disposition);
     }
 
     [Fact]
@@ -241,7 +210,7 @@ public sealed class RoutePreviewTests
         var sources = new Sources { VersionSnapshot = Route([Unit()], [new(Guid.NewGuid(), Type, 1)]) };
         var concrete = Candidate(Activity, true);
         sources.Assignments = [concrete];
-        var result = await Create(sources, approvals: false).PreviewAsync(Request(), CancellationToken.None);
+        var result = await Create(sources).PreviewAsync(Request(), CancellationToken.None);
         Assert.Equal(concrete.AssignmentId, result.Match.Units[0].ActivityAssignmentId);
         Assert.Equal(RouteUnitDisposition.Pending, result.Match.Units[1].Disposition);
     }
@@ -255,23 +224,20 @@ public sealed class RoutePreviewTests
             requirements.Select(x => x with { RouteVersionId = Version }).ToArray());
     private static ExistingActivityCandidate Candidate(Guid activity, bool approved) =>
         new(Guid.NewGuid(), Student, activity, Type, DateTimeOffset.UtcNow, true, true, new(approved, "untrusted"));
-    private static RoutePreviewService Create(Sources sources, bool approvals = true) =>
-        new(sources, sources, sources, sources, sources, approvals ? sources : null, new RouteMatchingService());
+    private static RoutePreviewService Create(Sources sources) =>
+        new(sources, sources, sources, sources, sources, new RouteMatchingService());
 
     private sealed class Sources : IAssignmentBusinessContextSource, IRouteAssignmentPreviewAuthorizer,
-        IRouteAssignmentVersionSource, IRouteAssignmentCatalogSource, IExistingActivityAssignmentSource, IActivityApprovalSource
+        IRouteAssignmentVersionSource, IRouteAssignmentCatalogSource, IExistingActivityAssignmentSource
     {
         public AssignmentBusinessContext? Context { get; init; } = new(Student, BusinessLifecycleState.Active, null, "business-revision");
         public bool Allowed { get; init; } = true;
         public RouteVersionSnapshot VersionSnapshot { get; init; } = Route([Unit()], []);
         public IReadOnlyList<AssignmentCatalogActivity> Catalog { get; init; } = [new(Activity, Type, true, true, "catalog-revision")];
         public IReadOnlyList<ExistingActivityCandidate> Assignments { get; set; } = [];
-        public IReadOnlyList<ActivityResultStatus> Results { get; set; } = [];
-        public Exception? ApprovalFailure { get; init; }
         public int RouteCalls { get; private set; }
         public int CatalogCalls { get; private set; }
         public int AssignmentCalls { get; private set; }
-        public int ApprovalCalls { get; private set; }
         public Task<AssignmentBusinessContext?> FindCurrentAsync(Guid actorId, Guid studentId, CancellationToken token)
         {
             Assert.Equal(Actor, actorId);
@@ -285,7 +251,5 @@ public sealed class RoutePreviewTests
         { CatalogCalls++; return Task.FromResult(Catalog); }
         public Task<ExistingAssignmentsSnapshot> FindActiveAsync(Guid studentId, CancellationToken token)
         { AssignmentCalls++; return Task.FromResult(new ExistingAssignmentsSnapshot(Student, Assignments, "assignments-revision")); }
-        public Task<IReadOnlyList<ActivityResultStatus>> FindAsync(Guid studentId, IReadOnlyCollection<Guid> ids, CancellationToken token)
-        { ApprovalCalls++; if (ApprovalFailure is not null) throw ApprovalFailure; return Task.FromResult(Results); }
     }
 }

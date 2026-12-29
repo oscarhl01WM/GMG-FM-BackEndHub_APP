@@ -3,7 +3,7 @@ using Hub.Business.Authorization;
 namespace Hub.Business.RouteAssignments;
 
 public sealed record ManualRouteLinkRequest(Guid ActorId, Guid RouteAssignmentId, Guid UnitId,
-    string ExpectedVersion, Guid? ActivityAssignmentId);
+    string ExpectedVersion, Guid? ActivityAssignmentId, Guid? NewActivityId = null, string? ExpectedCatalogVersion = null);
 
 /// <summary>Prepara el cambio manual dentro de la transacción autorizada del llamador.</summary>
 public interface IManualRouteLinkRepository
@@ -21,7 +21,9 @@ public sealed class ManualRouteLinkService(
     public async Task<string> ChangeAsync(ManualRouteLinkRequest request, CancellationToken cancellationToken)
     {
         if (request is null || request.ActorId == Guid.Empty || request.RouteAssignmentId == Guid.Empty ||
-            request.UnitId == Guid.Empty || request.ActivityAssignmentId == Guid.Empty ||
+            request.UnitId == Guid.Empty || request.ActivityAssignmentId == Guid.Empty || request.NewActivityId == Guid.Empty ||
+            (request.ActivityAssignmentId.HasValue && request.NewActivityId.HasValue) ||
+            (request.NewActivityId.HasValue != !string.IsNullOrWhiteSpace(request.ExpectedCatalogVersion)) ||
             string.IsNullOrWhiteSpace(request.ExpectedVersion)) return "invalid_input";
         var sources = businessSources.ToArray();
         if (sources.Length != 1) return "authorization_unavailable";

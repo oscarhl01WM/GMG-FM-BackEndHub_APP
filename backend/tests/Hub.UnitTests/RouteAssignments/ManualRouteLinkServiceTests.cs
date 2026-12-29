@@ -52,6 +52,26 @@ public sealed class ManualRouteLinkServiceTests
         Assert.Null(fixture.StagedRequest);
     }
 
+    [Fact]
+    public async Task NewActivityRequiresCatalogRevisionAndCannotBeCombinedWithExistingAssignment()
+    {
+        var fixture = new Fixture();
+        var request = fixture.Request() with { ActivityAssignmentId = null, NewActivityId = Guid.NewGuid(), ExpectedCatalogVersion = "catalog-v1" };
+        Assert.Equal("applied", await fixture.Service().ChangeAsync(request, default));
+        Assert.Equal(request, fixture.StagedRequest);
+        Assert.Equal("invalid_input", await fixture.Service().ChangeAsync(request with { ExpectedCatalogVersion = null }, default));
+        Assert.Equal("invalid_input", await fixture.Service().ChangeAsync(request with { ActivityAssignmentId = Guid.NewGuid() }, default));
+    }
+
+    [Fact]
+    public async Task NewActivityDoesNotGetStagedWithoutPermission()
+    {
+        var fixture = new Fixture { Allowed = false };
+        var request = fixture.Request() with { ActivityAssignmentId = null, NewActivityId = Guid.NewGuid(), ExpectedCatalogVersion = "v1" };
+        Assert.Equal("permission_denied", await fixture.Service().ChangeAsync(request, default));
+        Assert.Null(fixture.StagedRequest);
+    }
+
     private sealed class Fixture : IManualRouteLinkRepository, IAssignmentBusinessContextSource, IRouteAssignmentMutationAuthorizer
     {
         public Guid Student { get; } = Guid.NewGuid();

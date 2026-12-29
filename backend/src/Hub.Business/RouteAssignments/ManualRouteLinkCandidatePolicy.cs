@@ -6,6 +6,10 @@ public sealed record ManualRouteCandidateInput(ExistingActivityCandidate Assignm
     DateTimeOffset? CatalogCreatedAt);
 public sealed record ManualRouteCandidateView(Guid ActivityAssignmentId, string Name, string TypeName,
     DateTimeOffset? CatalogCreatedAt, bool IsExcluded, string? PresentationLabel);
+public sealed record ManualNewCandidateInput(Guid ActivityId, Guid TypeId, string Name, string TypeName,
+    DateTimeOffset? CatalogCreatedAt, string CatalogRevision, bool AvailableForSelection, bool HasValidConfiguration);
+public sealed record ManualNewCandidateView(Guid ActivityId, string Name, string TypeName,
+    DateTimeOffset? CatalogCreatedAt, string CatalogRevision, string? PresentationLabel);
 
 public sealed class ManualRouteCandidateException(string code) : Exception(code)
 {
@@ -57,10 +61,12 @@ public sealed class ManualRouteLinkCandidatePolicy
 
         var linked = state.Links.Select(x => x.ActivityAssignmentId).ToHashSet();
         var excluded = state.Exclusions.Select(x => x.ActivityId).ToHashSet();
+        var pendingConcrete = state.Version.Activities.Where(unit => !state.Links.Any(link =>
+            link.UnitKind == RouteLinkKind.Activity && link.UnitId == unit.UnitId)).Select(unit => unit.ActivityId).ToHashSet();
         var eligible = candidates.Where(x => x.Assignment.IsActive && !linked.Contains(x.Assignment.AssignmentId) &&
             (activities.Length == 1
                 ? x.Assignment.ActivityId == activities[0].ActivityId && x.Assignment.TypeId == activities[0].TypeId
-                : x.Assignment.TypeId == requirements[0].TypeId)).ToArray();
+                : x.Assignment.TypeId == requirements[0].TypeId && !pendingConcrete.Contains(x.Assignment.ActivityId))).ToArray();
         var labels = new Dictionary<Guid, string>();
         foreach (var group in eligible.GroupBy(x => (x.Name, x.Assignment.TypeId)).Where(x => x.Count() > 1))
         {
@@ -71,5 +77,34 @@ public sealed class ManualRouteLinkCandidatePolicy
             .ThenBy(x => x.Assignment.ActivityId.ToString("D"), StringComparer.Ordinal)
             .Select(x => new ManualRouteCandidateView(x.Assignment.AssignmentId, x.Name, x.TypeName, x.CatalogCreatedAt,
                 excluded.Contains(x.Assignment.ActivityId), labels.GetValueOrDefault(x.Assignment.AssignmentId))).ToArray());
+    }
+
+    /// <summary>Ofrece solo actividades nuevas compatibles con un espacio reservado pendiente.</summary>
+    public IReadOnlyList<ManualNewCandidateView> FindNew(Guid actorId, bool? authorized, RouteLinkingState state, Guid unitId,
+        IReadOnlyList<ManualNewCandidateInput> catalog, IReadOnlyCollection<Guid> previouslyAssignedActivityIds)
+    {
+        _ = Find(actorId, authorized, state, unitId, []);
+        if (catalog is null || previouslyAssignedActivityIds is null || previouslyAssignedActivityIds.Contains(Guid.Empty) ||
+            catalog.Any(x => x is null || x.ActivityId == Guid.Empty || x.TypeId == Guid.Empty ||
+                string.IsNullOrWhiteSpace(x.Name) || string.IsNullOrWhiteSpace(x.TypeName) || string.IsNullOrWhiteSpace(x.CatalogRevision)) ||
+            catalog.GroupBy(x => x.ActivityId).Any(x => x.Count() > 1))
+            throw new ManualRouteCandidateException("source_unavailable");
+        var requirement = state.Version.Requirements.SingleOrDefault(x => x.UnitId == unitId);
+        if (requirement is null) return [];
+        var previous = previouslyAssignedActivityIds.ToHashSet();
+        var pendingConcrete = state.Version.Activities.Where(unit => !state.Links.Any(link =>
+            link.UnitKind == RouteLinkKind.Activity && link.UnitId == unit.UnitId)).Select(unit => unit.ActivityId).ToHashSet();
+        var eligible = catalog.Where(x => x.TypeId == requirement.TypeId && x.AvailableForSelection && x.HasValidConfiguration &&
+            !previous.Contains(x.ActivityId) && !pendingConcrete.Contains(x.ActivityId)).ToArray();
+        var labels = new Dictionary<Guid, string>();
+        foreach (var group in eligible.GroupBy(x => (x.Name, x.TypeId)).Where(x => x.Count() > 1))
+        {
+            var ordered = group.OrderBy(x => x.ActivityId.ToString("D"), StringComparer.Ordinal).ToArray();
+            for (var index = 0; index < ordered.Length; index++) labels[ordered[index].ActivityId] = $"Opción {index + 1}";
+        }
+        return Array.AsReadOnly(eligible.OrderBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.TypeName, StringComparer.Ordinal)
+            .ThenBy(x => x.ActivityId.ToString("D"), StringComparer.Ordinal)
+            .Select(x => new ManualNewCandidateView(x.ActivityId, x.Name, x.TypeName, x.CatalogCreatedAt, x.CatalogRevision,
+                labels.GetValueOrDefault(x.ActivityId))).ToArray());
     }
 }

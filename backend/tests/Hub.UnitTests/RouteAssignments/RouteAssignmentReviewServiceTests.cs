@@ -128,7 +128,7 @@ public sealed class RouteAssignmentReviewServiceTests
         public List<RoutePreviewDraft> Saved { get; } = [];
         public DateTimeOffset UtcNow => new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
         public RouteReviewRequest Request(Guid[] excluded) => new(Actor, Selection, Revision, Version, excluded);
-        public RouteAssignmentReviewService Service() => new(this, this, this, this, this, this, this, [this], [],
+        public RouteAssignmentReviewService Service() => new(this, this, this, this, this, this, this, [this],
             this, this, this, this, new BusinessAuthorizationService(this, this, this, this), new RouteMatchingService(), this);
         public Task<RouteSelectionSnapshot?> FindForActorAsync(Guid actor, Guid id, CancellationToken token) =>
             Task.FromResult<RouteSelectionSnapshot?>(actor == Actor && id == Selection ? new(Selection, Actor, Revision, [First, Second], [], []) : null);

@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Hub.Repositories.RouteAssignments;
 
 /// <summary>Confirma una ruta individual usando las fuentes locales y una transacción por negocio.</summary>
-/// <remarks>El contexto CRM se obtiene antes; la selección que requiere aprobación falla cerrada hasta disponer de su fuente.</remarks>
+/// <remarks>El contexto CRM se obtiene antes; los espacios reservados quedan pendientes de elección manual.</remarks>
 public sealed class SqlRouteAssignmentConfirmationExecutor(
     HubDbContext db,
     IRouteAssignmentMutationAuthorizer authorization,
@@ -25,8 +25,7 @@ public sealed class SqlRouteAssignmentConfirmationExecutor(
     RouteMatchingService matcher,
     RouteConfirmationPlanBuilder planBuilder,
     ActivityAssignmentSnapshotFactory snapshotFactory,
-    IClock clock,
-    IEnumerable<ITransactionalActivityApprovalSource>? approvalSources = null) : IRouteAssignmentConfirmationExecutor
+    IClock clock) : IRouteAssignmentConfirmationExecutor
 {
     public async Task<RouteConfirmationResult> ConfirmAsync(RouteConfirmationRequest request,
         AssignmentBusinessContext business, CancellationToken cancellationToken)
@@ -102,12 +101,8 @@ public sealed class SqlRouteAssignmentConfirmationExecutor(
         var active = await assignments.FindActiveAsync(business.StudentId, token);
         if (active.StudentId != business.StudentId)
             return await FinishAsync(operation, business.StudentId, "business_unavailable", false, token);
-        ExistingActivityCandidate[] candidates;
-        try { candidates = await RouteApprovalResolver.ResolveAsync(business.StudentId, currentUnits, route.Requirements,
-            active.Assignments, reviewed.ExcludedActivityIds, approvalSources, token); }
-        catch (RouteMatchingException error) { return await FinishAsync(operation, business.StudentId, error.Code, false, token); }
         RouteMatchResult match;
-        try { match = matcher.Match(new(business.StudentId, currentUnits, route.Requirements, candidates, reviewed.ExcludedActivityIds)); }
+        try { match = matcher.Match(new(business.StudentId, currentUnits, route.Requirements, active.Assignments, reviewed.ExcludedActivityIds)); }
         catch (RouteMatchingException error) { return await FinishAsync(operation, business.StudentId, error.Code, IsGlobalConflict(error.Code), token); }
         var allowedExclusions = currentUnits.Select(x => x.ActivityId).Concat(active.Assignments.Select(x => x.ActivityId)).ToHashSet();
         if (reviewed.ExcludedActivityIds.Any(x => !allowedExclusions.Contains(x)))

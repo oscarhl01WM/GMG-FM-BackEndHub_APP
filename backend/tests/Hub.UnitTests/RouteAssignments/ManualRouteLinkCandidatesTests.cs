@@ -84,6 +84,37 @@ public sealed class ManualRouteLinkCandidatesTests
             policy.Find(Actor, true, state, Unit, [first])).Code);
     }
 
+    [Fact]
+    public void KeepsActivitiesForPendingConcreteUnitsOutOfReservedSpaceCandidates()
+    {
+        var state = State();
+        var candidate = Candidate(Activity);
+        var concrete = Guid.NewGuid();
+        state = state with { Version = state.Version with { Activities = [new(concrete, Activity, Type, 1, true, true, state.Version.VersionId)] } };
+        var policy = new ManualRouteLinkCandidatePolicy();
+        Assert.Empty(policy.Find(Actor, true, state, Unit, [candidate]));
+        Assert.Single(policy.Find(Actor, true, state, concrete, [candidate]));
+    }
+
+    [Fact]
+    public void OffersOnlyNewConfiguredVisibleActivitiesOfTheReservedTypeWithoutHistoryOrPendingConcreteUnit()
+    {
+        var state = State();
+        var pending = Guid.NewGuid();
+        state = state with { Version = state.Version with { Activities = [new(Guid.NewGuid(), pending, Type, 1, true, true, state.Version.VersionId)] } };
+        var allowed = Guid.NewGuid();
+        var prior = Guid.NewGuid();
+        ManualNewCandidateInput Candidate(Guid id, Guid type, bool visible = true, bool configured = true) =>
+            new(id, type, "Actividad", "Gira", null, "revision", visible, configured);
+        var policy = new ManualRouteLinkCandidatePolicy();
+        var result = policy.FindNew(Actor, true, state, Unit,
+            [Candidate(allowed, Type), Candidate(prior, Type), Candidate(pending, Type), Candidate(Guid.NewGuid(), Guid.NewGuid()),
+             Candidate(Guid.NewGuid(), Type, visible: false), Candidate(Guid.NewGuid(), Type, configured: false)], [prior]);
+        Assert.Equal(allowed, Assert.Single(result).ActivityId);
+        Assert.Empty(policy.FindNew(Actor, true, state, state.Version.Activities[0].UnitId, [Candidate(allowed, Type)], []));
+        Assert.Equal("permission_denied", Assert.Throws<ManualRouteCandidateException>(() => policy.FindNew(Actor, false, state, Unit, [Candidate(allowed, Type)], [])).Code);
+    }
+
     private static RouteLinkingState State()
     {
         var version = Guid.NewGuid();
