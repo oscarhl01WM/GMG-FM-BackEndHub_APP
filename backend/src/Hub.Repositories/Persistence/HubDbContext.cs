@@ -41,8 +41,58 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<RouteAssignmentOperationItemRow> RouteAssignmentOperationItems => Set<RouteAssignmentOperationItemRow>();
     public DbSet<RouteSelectionRow> RouteSelections => Set<RouteSelectionRow>();
 
+    public DbSet<SyncCapabilityStateRow> SyncCapabilityStates => Set<SyncCapabilityStateRow>();
+    public DbSet<ActivityResultRow> ActivityResults => Set<ActivityResultRow>();
+    public DbSet<ActivityResultRevisionRow> ActivityResultRevisions => Set<ActivityResultRevisionRow>();
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        EnsureResultRevisionsAreImmutable();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        EnsureResultRevisionsAreImmutable();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void EnsureResultRevisionsAreImmutable()
+    {
+        if (ChangeTracker.Entries<ActivityResultRevisionRow>().Any(entry => entry.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("Las revisiones de resultados son inmutables.");
+    }
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var syncCapability = modelBuilder.Entity<SyncCapabilityStateRow>();
+        syncCapability.ToTable("ACTIVITY_SYNC_CAPABILITY", table =>
+        {
+            table.HasCheckConstraint("CK_ACTIVITY_SYNC_CAPABILITY_Singleton", "[Id] = 1");
+            table.HasCheckConstraint("CK_ACTIVITY_SYNC_CAPABILITY_State", "[State] IN (0, 1, 2, 3)");
+        });
+        syncCapability.HasKey(x => x.Id);
+        syncCapability.Property(x => x.Id).ValueGeneratedNever();
+        var activityResult = modelBuilder.Entity<ActivityResultRow>();
+        activityResult.ToTable("ACTIVITY_RESULT", table =>
+        {
+            table.HasCheckConstraint("CK_ACTIVITY_RESULT_Values_Json", "ISJSON([Values]) = 1");
+            table.HasCheckConstraint("CK_ACTIVITY_RESULT_CriterionState", "[CriterionState] IN ('pending', 'in_progress', 'failed', 'passed')");
+        });
+        activityResult.HasKey(x => x.Id);
+        activityResult.HasIndex(x => x.AssignmentId).IsUnique();
+        activityResult.Property(x => x.Version).IsConcurrencyToken();
+        activityResult.Property(x => x.Values).IsRequired();
+        activityResult.Property(x => x.CriterionState).HasMaxLength(16).IsRequired();
+        activityResult.HasOne<ActivityAssignmentRow>().WithMany().HasForeignKey(x => x.AssignmentId).OnDelete(DeleteBehavior.Restrict);
+
+        var activityResultRevision = modelBuilder.Entity<ActivityResultRevisionRow>();
+        activityResultRevision.ToTable("ACTIVITY_RESULT_REVISION", table =>
+            table.HasCheckConstraint("CK_ACTIVITY_RESULT_REVISION_Values_Json", "ISJSON([Values]) = 1"));
+        activityResultRevision.HasKey(x => x.Id);
+        activityResultRevision.Property(x => x.Values).IsRequired();
+        activityResultRevision.HasIndex(x => new { x.ResultId, x.CreatedAtUtc, x.Id });
+        activityResultRevision.HasOne<ActivityResultRow>().WithMany().HasForeignKey(x => x.ResultId).OnDelete(DeleteBehavior.Restrict);
+        activityResultRevision.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
         var selection = modelBuilder.Entity<RouteSelectionRow>();
         selection.ToTable("ROUTE_ASSIGNMENT_SELECTION", table =>
         {
