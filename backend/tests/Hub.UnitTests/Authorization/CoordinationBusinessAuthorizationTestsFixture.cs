@@ -11,6 +11,7 @@ internal sealed class CoordinationBusinessAuthorizationTestsFixture : IUserAccou
     private readonly Dictionary<Guid, UserAccount> _accounts = [];
 
     public List<SecurityEvent> Events { get; } = [];
+    public int AccountReads { get; private set; }
     public HashSet<DateOnly> CoveredDates { get; } = [];
     public DateTimeOffset UtcNow => new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
     public BusinessAuthorizationService Service { get; }
@@ -34,8 +35,11 @@ internal sealed class CoordinationBusinessAuthorizationTestsFixture : IUserAccou
         return account;
     }
 
-    public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken) =>
-        Task.FromResult(_accounts.GetValueOrDefault(id));
+    public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken)
+    {
+        AccountReads++;
+        return Task.FromResult(_accounts.GetValueOrDefault(id));
+    }
 
     public Task<UserAccount?> FindByEmailAsync(string email, CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task<IReadOnlyList<UserAccount>> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();

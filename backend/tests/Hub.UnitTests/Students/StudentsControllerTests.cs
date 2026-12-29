@@ -16,6 +16,41 @@ namespace Hub.UnitTests.Students;
 public sealed class StudentsControllerTests
 {
     [Fact]
+    public async Task PendingInitialDirectoryReturns202AndRetryAfter()
+    {
+        var controller = ControllerWithService(new PendingDirectory());
+        var response = Assert.IsType<ObjectResult>(await controller.List());
+        Assert.Equal(StatusCodes.Status202Accepted, response.StatusCode);
+        Assert.Equal("2", controller.Response.Headers.RetryAfter.ToString());
+        Assert.Contains("loading", JsonSerializer.Serialize(response.Value));
+    }
+
+    [Fact]
+    public async Task MissingProfileReturnsUnavailableInsteadOfNotFound()
+    {
+        var controller = ControllerWithService(new PendingDirectory());
+        var response = Assert.IsType<ObjectResult>(await controller.Get(Guid.NewGuid(), default));
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, response.StatusCode);
+    }
+
+    private static StudentsController ControllerWithService(IStudentDirectoryService service)
+    {
+        var controller = new StudentsController(service);
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+                new Claim(ClaimTypes.Role, nameof(UserRole.SuperAdmin))], "test"))
+        } };
+        return controller;
+    }
+
+    private sealed class PendingDirectory : IStudentDirectoryService
+    {
+        public Task<StudentDirectoryPage> ListAsync(Guid id, UserRole role, string state, int page, IReadOnlyDictionary<string, string>? filters,
+            string? coordination, string? email, CancellationToken ct) => throw new StudentCachePendingException();
+        public Task<StudentProfileItem?> GetAsync(Guid actorId, Guid studentId, CancellationToken ct) => throw new StudentCacheUnavailableException();
+    }
+    [Fact]
     public void ControllerRequiresBothApprovedRolesAndDoesNotCacheResponses()
     {
         var authorization = Assert.Single(typeof(StudentsController).GetCustomAttributes(typeof(AuthorizeAttribute), false).Cast<AuthorizeAttribute>());

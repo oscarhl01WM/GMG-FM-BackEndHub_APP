@@ -7,9 +7,18 @@ namespace Hub.Business.Students;
 public sealed record StudentDirectoryItem(Guid Id, string? Name, string? Identification,
     string? Specialty, string? Coordination);
 public sealed record StudentProfileItem(Guid Id, string? Name, string? Identification,
-    string? Specialty, string? Coordination, string? Email, string? Phone);
+    string? Specialty, string? Coordination, string? Email, string? Phone, StudentProfileDataStatus? DataStatus = null);
+public sealed record StudentProfileDataStatus(bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc);
+public sealed record StudentDataStatus(bool Partial, bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc);
 public sealed record StudentDirectoryPage(IReadOnlyList<StudentDirectoryItem> Items, int Page, int TotalPages,
-    int Total, IReadOnlyList<string> CoordinationOptions, string? SelectedCoordination);
+    int Total, IReadOnlyList<string> CoordinationOptions, string? SelectedCoordination, StudentDataStatus? DataStatus = null);
+
+public interface IStudentDirectoryService
+{
+    Task<StudentDirectoryPage> ListAsync(Guid actorId, UserRole role, string state, int page,
+        IReadOnlyDictionary<string, string>? filters, string? coordination, string? authenticatedEmail, CancellationToken cancellationToken);
+    Task<StudentProfileItem?> GetAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken);
+}
 
 /// <summary>Consulta identidades locales y datos CRM vigentes con acceso de lectura por registro.</summary>
 public sealed class StudentDirectoryService(
@@ -18,7 +27,7 @@ public sealed class StudentDirectoryService(
     IStudentProfileReader profiles,
     IStudentOwnerLookup owners,
     BusinessAuthorizationService authorization,
-    BusinessBatchAuthorizationService batchAuthorization)
+    BusinessBatchAuthorizationService batchAuthorization) : IStudentDirectoryService
 {
     private const int PageSize = 20;
     private const int MaxConcurrentReads = 4;

@@ -18,12 +18,15 @@ public sealed class StudentRecord
     public Guid Id { get; private set; }
     public string HubspotDealId { get; private set; } = null!;
     public string HubspotContactId { get; private set; } = null!;
+    public long AssociationGeneration { get; private set; }
 
     public bool ChangeContact(string contactId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contactId);
         if (string.Equals(HubspotContactId, contactId, StringComparison.Ordinal)) return false;
+        var generation = checked(AssociationGeneration + 1);
         HubspotContactId = contactId;
+        AssociationGeneration = generation;
         return true;
     }
 }

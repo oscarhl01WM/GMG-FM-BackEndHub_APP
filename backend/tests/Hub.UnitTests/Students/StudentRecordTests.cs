@@ -12,7 +12,13 @@ public sealed class StudentRecordTests
     {
         var id = Guid.NewGuid();
         var student = new StudentRecord(id, "deal-A", "contact-A");
+        var initialGeneration = student.AssociationGeneration;
         Assert.False(student.ChangeContact("contact-A"));
+        Assert.Equal(initialGeneration, student.AssociationGeneration);
+        Assert.True(student.ChangeContact("contact-B"));
+        Assert.Equal(initialGeneration + 1, student.AssociationGeneration);
+        Assert.True(student.ChangeContact("contact-A"));
+        Assert.Equal(initialGeneration + 2, student.AssociationGeneration);
         Assert.True(student.ChangeContact("contact-B"));
         Assert.Equal(id, student.Id);
         Assert.Equal("deal-A", student.HubspotDealId);
@@ -41,8 +47,10 @@ public sealed class StudentRecordTests
         Assert.Equal("STUDENT", entity.GetTableName());
         var deal = entity.FindProperty(nameof(StudentRecord.HubspotDealId))!;
         var contact = entity.FindProperty(nameof(StudentRecord.HubspotContactId))!;
+        var generation = entity.FindProperty(nameof(StudentRecord.AssociationGeneration))!;
         Assert.False(deal.IsNullable);
         Assert.False(contact.IsNullable);
+        Assert.False(generation.IsNullable);
         Assert.Contains(entity.GetIndexes(), index => index.IsUnique && index.Properties.SequenceEqual([deal]));
         Assert.DoesNotContain(entity.GetIndexes(), index => index.IsUnique && index.Properties.SequenceEqual([contact]));
     }
