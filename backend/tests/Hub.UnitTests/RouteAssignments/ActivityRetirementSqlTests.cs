@@ -1,5 +1,6 @@
 using Hub.Api.Observability;
 using Hub.Business.Authorization;
+using Hub.Business.ActivityResults;
 using Hub.Business.Identity;
 using Hub.Business.RouteAssignments;
 using Hub.Models.Activities;
@@ -9,6 +10,7 @@ using Hub.Models.Identity;
 using Hub.Models.Routes;
 using Hub.Models.Students;
 using Hub.Repositories.Identity;
+using Hub.Repositories.ActivityResults;
 using Hub.Repositories.Activities;
 using Hub.Repositories.Persistence;
 using Hub.Repositories.RouteAssignments;
@@ -18,6 +20,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using System.Data;
 using System.Data.Common;
+using System.Text.Json;
 using Xunit;
 
 namespace Hub.UnitTests.RouteAssignments;
@@ -33,6 +36,47 @@ public sealed class IsolatedRetirementSqlFactAttribute : FactAttribute
 
 public sealed class ActivityRetirementSqlTests
 {
+    [IsolatedRetirementSqlFact]
+    public async Task ResultCommittedBeforeRetirementRemainsAvailableAndUnchanged()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        await using var writer = CreateDb();
+        await using var transaction = await writer.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var repository = new ActivityResultRepository(writer, new AbsentEvidence(), new SystemClock());
+        var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
+        var saved = await repository.StageAsync(new(fixture.Business.StudentId, fixture.AssignmentId, fixture.ActorId, "none", values, false), default);
+        var observed = new ObserveStudentLock();
+        await using var retireDb = CreateDb(commandInterceptor: observed);
+        var retiring = Executor(retireDb).ExecuteAsync(new(fixture.ActorId, fixture.AssignmentId, Guid.NewGuid().ToString("D"), null), fixture.Business, default);
+        await observed.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await writer.SaveChangesAsync();
+        await transaction.CommitAsync();
+        Assert.Equal("retired", (await retiring).Code);
+        await using var verify = CreateDb();
+        var result = await verify.ActivityResults.AsNoTracking().SingleAsync(x => x.AssignmentId == fixture.AssignmentId);
+        Assert.Equal(saved.Id, result.Id);
+        Assert.Equal("passed", result.CriterionState);
+        Assert.True(result.IsComplete);
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(x => x.ResultId == result.Id).ToArrayAsync());
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task RetiredAssignmentRejectsSubsequentResultAndCreatesNoRevision()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        await using (var retireDb = CreateDb())
+            Assert.Equal("retired", (await Executor(retireDb).ExecuteAsync(new(fixture.ActorId, fixture.AssignmentId, Guid.NewGuid().ToString("D"), null), fixture.Business, default)).Code);
+        await using var writer = CreateDb();
+        await using var transaction = await writer.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        var repository = new ActivityResultRepository(writer, new AbsentEvidence(), new SystemClock());
+        var error = await Assert.ThrowsAsync<ActivityResultWriteException>(() => repository.StageAsync(
+            new(fixture.Business.StudentId, fixture.AssignmentId, fixture.ActorId, "none", new(JsonSerializer.SerializeToElement(85), [], []), false), default));
+        Assert.Equal("assignment_retired", error.Code);
+        Assert.False(await writer.ActivityResults.AnyAsync(x => x.AssignmentId == fixture.AssignmentId));
+    }
+
     [IsolatedRetirementSqlFact]
     public async Task RetirementPreservesIdentityAndAntecedentAndReplaysConcurrentRequest()
     {
@@ -435,7 +479,9 @@ public sealed class ActivityRetirementSqlTests
         var connection = Environment.GetEnvironmentVariable("HUB_RUT05_TEST_CONNECTION")!;
         var builder = new SqlConnectionStringBuilder(connection);
         Assert.Matches("^HubRut05Test_[A-Za-z0-9]+$", builder.InitialCatalog);
-        Assert.StartsWith("127.0.0.1,", builder.DataSource, StringComparison.Ordinal);
+        var localExpress = Environment.GetEnvironmentVariable("HUB_RUT05_ALLOW_LOCAL_SQL_EXPRESS") == "1" &&
+            string.Equals(builder.DataSource, @".\SQLEXPRESS", StringComparison.OrdinalIgnoreCase) && builder.IntegratedSecurity;
+        Assert.True(localExpress || builder.DataSource.StartsWith("127.0.0.1,", StringComparison.Ordinal));
         var options = new DbContextOptionsBuilder<HubDbContext>().UseSqlServer(connection);
         if (interceptor is not null) options.AddInterceptors(interceptor);
         if (commandInterceptor is not null) options.AddInterceptors(commandInterceptor);
@@ -467,6 +513,18 @@ public sealed class ActivityRetirementSqlTests
     }
 
     private sealed record Fixture(Guid ActorId, Guid AssignmentId, Guid RouteAssignmentId, Guid UnitId, AssignmentBusinessContext Business);
+    private static async Task ConfigureResultAsync(Fixture fixture)
+    {
+        await using var db = CreateDb();
+        await db.ActivityAssignments.Where(x => x.Id == fixture.AssignmentId).ExecuteUpdateAsync(x => x
+            .SetProperty(y => y.CriterionSnapshot, """[{"kind":"minimumGrade","minimum":70}]""")
+            .SetProperty(y => y.TemplateSnapshot, """{"schemaVersion":1,"specialProperties":[],"modules":[],"localFields":[]}"""));
+    }
+    private sealed class AbsentEvidence : ISyncEvidenceReader
+    {
+        public Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken cancellationToken) =>
+            Task.FromResult(SyncEvidenceReadResult.AuthoritativeAbsent());
+    }
     private sealed class NoopSink : ISecurityEventSink
     {
         public Task WriteAsync(SecurityEvent securityEvent, CancellationToken cancellationToken) => Task.CompletedTask;
