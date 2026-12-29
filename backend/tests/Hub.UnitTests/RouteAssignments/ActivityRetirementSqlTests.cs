@@ -133,6 +133,45 @@ public sealed class ActivityRetirementSqlTests
     }
 
     [IsolatedRetirementSqlFact]
+    public async Task StudentAssignmentsIncludeTypeForDistinctActivitiesWithSameName()
+    {
+        var fixture = await SeedAsync();
+        var sameTypeAssignment = Guid.NewGuid(); var otherTypeAssignment = Guid.NewGuid();
+        await using (var db = CreateDb())
+        {
+            var typeId = await db.ActivityAssignments.Where(x => x.Id == fixture.AssignmentId).Select(x => x.TypeId).SingleAsync();
+            var otherType = Guid.NewGuid(); var activity1 = Guid.NewGuid(); var activity2 = Guid.NewGuid();
+            var now = DateTimeOffset.UtcNow;
+            db.ActivityTypes.Add(new ActivityType(otherType, $"otro-{otherType:N}", $"otro-{otherType:N}", "text"));
+            db.CatalogActivities.Add(new CatalogActivity(activity1, typeId, $"value-{activity1:N}", "Actividad sintética", true,
+                "[]", """[{"kind":"attendance","minimum":null}]""", fixture.ActorId, now));
+            db.CatalogActivities.Add(new CatalogActivity(activity2, otherType, $"value-{activity2:N}", "Actividad sintética", true,
+                "[]", """[{"kind":"attendance","minimum":null}]""", fixture.ActorId, now));
+            db.ActivityAssignments.Add(new ActivityAssignmentRow { Id = sameTypeAssignment, StudentId = fixture.Business.StudentId,
+                ActivityId = activity1, TypeId = typeId, AssignedByUserId = fixture.ActorId, AssignedAtUtc = now,
+                CriterionSnapshot = "[]", TemplateSnapshot = "{}" });
+            db.ActivityAssignments.Add(new ActivityAssignmentRow { Id = otherTypeAssignment, StudentId = fixture.Business.StudentId,
+                ActivityId = activity2, TypeId = otherType, AssignedByUserId = fixture.ActorId, AssignedAtUtc = now,
+                CriterionSnapshot = "[]", TemplateSnapshot = "{}" });
+            await db.SaveChangesAsync();
+        }
+        await using (var db = CreateDb())
+        {
+            var clock = new SystemClock();
+            var auth = new BusinessAuthorizationService(new UserAccountRepository(db), new NoCoverageAuthorizationReader(), new NoopSink(), clock);
+            var query = new SqlStudentActivityAssignmentsQuery(db, [new BusinessSource(fixture.Business)], auth,
+                new TransactionalSecurityEventWriter(db), clock);
+            var result = await query.FindAsync(fixture.ActorId, fixture.Business.StudentId, default);
+            Assert.Equal("ok", result.Code);
+            var items = result.Assignments!.ToDictionary(x => x.AssignmentId);
+            Assert.Equal(3, items.Count);
+            Assert.All(items.Values, item => Assert.Equal("Actividad sintética", item.ActivityName));
+            Assert.Equal(items[fixture.AssignmentId].TypeName, items[sameTypeAssignment].TypeName);
+            Assert.NotEqual(items[fixture.AssignmentId].TypeName, items[otherTypeAssignment].TypeName);
+        }
+    }
+
+    [IsolatedRetirementSqlFact]
     public async Task RetiredAssignmentIsVisibleInAuthorizedHistoryButNotAfterAccessRevocation()
     {
         var fixture = await SeedAsync();
@@ -149,6 +188,7 @@ public sealed class ActivityRetirementSqlTests
             Assert.Equal("ok", result.Code);
             var item = Assert.Single(result.Assignments!);
             Assert.Equal(fixture.AssignmentId, item.AssignmentId);
+            Assert.StartsWith("tipo-", item.TypeName);
             Assert.False(item.IsActive);
             Assert.Equal("Duplicada", item.RetirementReason);
             Assert.NotEqual(default, item.AssignedAtUtc);

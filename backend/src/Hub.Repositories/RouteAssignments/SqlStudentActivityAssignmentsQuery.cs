@@ -46,9 +46,10 @@ public sealed class SqlStudentActivityAssignmentsQuery(HubDbContext db, IEnumera
             x => x.StudentId == studentId && x.Status == 0, cancellationToken);
         var assignments = await (from assignment in db.ActivityAssignments.AsNoTracking()
                                  join activity in db.CatalogActivities.AsNoTracking() on assignment.ActivityId equals activity.Id
+                                 join type in db.ActivityTypes.AsNoTracking() on assignment.TypeId equals type.Id
                                  where assignment.StudentId == studentId
                                  orderby assignment.AssignedAtUtc descending
-                                 select new { assignment.Id, activity.Name, assignment.Status, assignment.AssignedAtUtc, assignment.AssignedByUserId }).ToArrayAsync(cancellationToken);
+                                 select new { assignment.Id, activity.Name, TypeName = type.Name, assignment.Status, assignment.AssignedAtUtc, assignment.AssignedByUserId }).ToArrayAsync(cancellationToken);
         var routeHistory = await (from route in db.RouteAssignments.AsNoTracking()
                                   join version in db.RouteVersions.AsNoTracking() on route.RouteVersionId equals version.Id
                                   where route.StudentId == studentId
@@ -96,7 +97,7 @@ public sealed class SqlStudentActivityAssignmentsQuery(HubDbContext db, IEnumera
                 retired?.ConcreteUnitId ?? retired?.RequirementUnitId,
                 retired?.ConcreteUnitId is not null ? "activity" : retired?.RequirementUnitId is not null ? "requirement" : null, previousName,
                 x.AssignedAtUtc, accounts.GetValueOrDefault(x.AssignedByUserId),
-                retired?.ActorAccountId is Guid retiredActor ? accounts.GetValueOrDefault(retiredActor) : null);
+                retired?.ActorAccountId is Guid retiredActor ? accounts.GetValueOrDefault(retiredActor) : null, x.TypeName);
         }).ToArray();
         var routeViews = routeHistory.Select(x => new StudentRouteAssignmentHistoryView(x.Id, x.Name, x.CreatedAtUtc,
             accounts.GetValueOrDefault(x.CreatedByUserId))).ToArray();

@@ -4,7 +4,7 @@ public sealed record StudentActivityAssignmentView(Guid AssignmentId, string Act
     bool CanRetire, string? UnitName, DateTimeOffset? RetiredAtUtc, string? RetirementReason,
     Guid? PreviousRouteAssignmentId, Guid? PreviousRouteVersionId, Guid? PreviousUnitId,
     string? PreviousUnitKind, string? PreviousUnitName, DateTimeOffset AssignedAtUtc,
-    string? AssignedBy, string? RetiredBy);
+    string? AssignedBy, string? RetiredBy, string TypeName);
 
 public sealed record StudentRouteAssignmentHistoryView(Guid RouteAssignmentId, string RouteName, DateTimeOffset AssignedAtUtc, string? AssignedBy);
 public sealed record StudentRouteRevisionView(Guid RouteAssignmentId, string Version);
