@@ -187,7 +187,7 @@ public sealed class RoutePreviewTests
     }
 
     [Fact]
-    public async Task CandidateFromAnotherBusinessFailsBeforeApprovalIsRead()
+    public async Task CandidateFromAnotherBusinessFailsClosed()
     {
         var sources = new Sources { VersionSnapshot = Route([], [new(Guid.NewGuid(), Type, 1)]) };
         sources.Assignments = [Candidate(Guid.NewGuid(), true) with { StudentId = Guid.NewGuid() }];
@@ -205,7 +205,7 @@ public sealed class RoutePreviewTests
     }
 
     [Fact]
-    public async Task ConcreteCandidateIsReservedBeforeApprovalForRequirements()
+    public async Task ReusesConcreteCandidateAndLeavesReservedUnitPending()
     {
         var sources = new Sources { VersionSnapshot = Route([Unit()], [new(Guid.NewGuid(), Type, 1)]) };
         var concrete = Candidate(Activity, true);

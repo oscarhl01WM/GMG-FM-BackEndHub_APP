@@ -97,7 +97,7 @@ public sealed class RoutePreviewService(
             }
         }
 
-        // Rechazar estructura inválida antes de consultar asignaciones o resultados.
+        // Rechazar estructura inválida antes de consultar asignaciones.
         matcher.Match(new(request.StudentId, units, route.Requirements, [], request.ExcludedActivityIds));
 
         var snapshot = await assignments.FindActiveAsync(request.StudentId, token);

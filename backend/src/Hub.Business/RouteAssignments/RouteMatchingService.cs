@@ -34,6 +34,7 @@ public sealed class RouteMatchingService
                 candidate?.AssignmentId, candidate is null ? RouteUnitDisposition.Create : RouteUnitDisposition.Reuse));
         }
 
+        // Los espacios se resuelven manualmente desde la ficha después de asignar la ruta.
         foreach (var unit in input.Requirements.OrderBy(x => x.Position))
             proposals.Add(new(RouteUnitKind.Requirement, unit.UnitId, unit.Position, null, null, RouteUnitDisposition.Pending));
 
