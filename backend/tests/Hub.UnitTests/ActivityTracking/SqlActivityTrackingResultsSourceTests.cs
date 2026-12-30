@@ -39,7 +39,7 @@ public sealed class SqlActivityTrackingResultsSourceTests
         db.ActivityAssignments.AddRange(Assignment(old, student, field, 1), Assignment(current, student, field), Assignment(unauthorized, Guid.NewGuid(), field));
         db.ActivityResults.AddRange(Result(old, field, 50, "Anterior"), Result(current, field, 90, "Actual"), Result(unauthorized, field, 100, "Privado"));
         await db.SaveChangesAsync();
-        var source = new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations));
+        var source = new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations), new Evidence(_ => SyncEvidenceReadResult.AuthoritativeAbsent()));
         var values = await source.ReadAsync([old, current], [new(old, field), new(current, field), new(unauthorized, field)], default);
         Assert.Equal(2, values.Evaluations.Count);
         Assert.Equal("failed", values.Evaluations[old].ActivityState.Value);
@@ -51,6 +51,7 @@ public sealed class SqlActivityTrackingResultsSourceTests
 
     [Theory]
     [InlineData(SyncCapabilityState.Unknown)]
+    [InlineData(SyncCapabilityState.ClosedWithoutConfirmations)]
     [InlineData(SyncCapabilityState.SendingEnabled)]
     [InlineData(SyncCapabilityState.ConfirmationsImported)]
     public async Task UnavailableEvidenceDoesNotExposeValuesOrAssertAbsence(SyncCapabilityState state)
@@ -60,9 +61,41 @@ public sealed class SqlActivityTrackingResultsSourceTests
         db.ActivityAssignments.Add(Assignment(id, Guid.NewGuid(), field));
         db.ActivityResults.Add(Result(id, field, 80, "Dato"));
         await db.SaveChangesAsync();
-        var values = await new SqlActivityTrackingResultsSource(db, new Guard(state)).ReadAsync([id], [new(id, field)], default);
+        var values = await new SqlActivityTrackingResultsSource(db, new Guard(state), new Evidence(_ => SyncEvidenceReadResult.Unavailable())).ReadAsync([id], [new(id, field)], default);
         Assert.Empty(values.Evaluations);
         Assert.Empty(values.Fields);
+    }
+
+    [Theory]
+    [InlineData(SyncCapabilityState.SendingEnabled)]
+    [InlineData(SyncCapabilityState.ConfirmationsImported)]
+    public async Task ReadsKnownResultsAfterSendingIsEnabledWithoutExposingUnavailableEvidence(SyncCapabilityState state)
+    {
+        await using var db = Database();
+        var known = Guid.NewGuid(); var confirmed = Guid.NewGuid(); var unavailable = Guid.NewGuid(); var field = Guid.NewGuid();
+        db.ActivityAssignments.AddRange(Assignment(known, Guid.NewGuid(), field), Assignment(confirmed, Guid.NewGuid(), field), Assignment(unavailable, Guid.NewGuid(), field));
+        db.ActivityResults.AddRange(Result(known, field, 80, "Dato"), Result(confirmed, field, 90, "Dato"), Result(unavailable, field, 100, "Dato"));
+        await db.SaveChangesAsync();
+        var evidence = new Evidence(id => id == unavailable ? SyncEvidenceReadResult.Unavailable() : id == confirmed
+            ? SyncEvidenceReadResult.Confirmed(new SyncEvidence(id, true, [], DateTimeOffset.UtcNow))
+            : SyncEvidenceReadResult.AuthoritativeAbsent());
+        var source = new SqlActivityTrackingResultsSource(db, new Guard(state), evidence);
+        var result = await source.ReadAsync([known, confirmed, unavailable], [], default);
+        Assert.Equal("80", result.Evaluations[known].Result.Display);
+        Assert.Equal("90", result.Evaluations[confirmed].Result.Display);
+        Assert.DoesNotContain(unavailable, result.Evaluations.Keys);
+    }
+
+    [Fact]
+    public async Task ConfirmedEvidenceWithoutAResultIsNotPresentedAsPending()
+    {
+        await using var db = Database();
+        var id = Guid.NewGuid();
+        db.ActivityAssignments.Add(Assignment(id, Guid.NewGuid(), Guid.NewGuid()));
+        await db.SaveChangesAsync();
+        var evidence = new Evidence(assignment => SyncEvidenceReadResult.Confirmed(new SyncEvidence(assignment, true, [], DateTimeOffset.UtcNow)));
+        var source = new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.SendingEnabled), evidence);
+        Assert.Empty((await source.ReadAsync([id], [], default)).Evaluations);
     }
 
     [Fact]
@@ -73,7 +106,7 @@ public sealed class SqlActivityTrackingResultsSourceTests
         db.ActivityAssignments.AddRange(Assignment(missing, Guid.NewGuid(), field), Assignment(invalid, Guid.NewGuid(), field));
         db.ActivityResults.Add(new ActivityResultRow { Id = Guid.NewGuid(), AssignmentId = invalid, Version = Guid.NewGuid(), Values = "{}", CriterionState = "pending" });
         await db.SaveChangesAsync();
-        var result = await new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations))
+        var result = await new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations), new Evidence(_ => SyncEvidenceReadResult.AuthoritativeAbsent()))
             .ReadAsync([missing, invalid], [new(missing, field), new(invalid, field)], default);
         Assert.Equal("pending", result.Evaluations[missing].ActivityState.Value);
         Assert.Equal("missing", result.Evaluations[missing].Result.State);
@@ -91,7 +124,7 @@ public sealed class SqlActivityTrackingResultsSourceTests
         var saved = Result(id, field, 50, "Dato");
         db.ActivityResults.Add(saved);
         await db.SaveChangesAsync();
-        var source = new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations));
+        var source = new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations), new Evidence(_ => SyncEvidenceReadResult.AuthoritativeAbsent()));
         Assert.Equal("failed", (await source.ReadAsync([id], [], default)).Evaluations[id].ActivityState.Value);
         saved.Values = Json(new ActivityResultValues(J(85), [], [new(field, J("Dato"))]));
         await db.SaveChangesAsync();
@@ -103,5 +136,10 @@ public sealed class SqlActivityTrackingResultsSourceTests
     private sealed class Guard(SyncCapabilityState state) : ISyncCapabilityStateReader
     {
         public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) => Task.FromResult(state);
+    }
+
+    private sealed class Evidence(Func<Guid, SyncEvidenceReadResult> find) : ISyncEvidenceReader
+    {
+        public Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken token) => Task.FromResult(find(assignmentId));
     }
 }

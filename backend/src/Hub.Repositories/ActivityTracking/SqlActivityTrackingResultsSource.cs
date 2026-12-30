@@ -5,8 +5,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Hub.Repositories.ActivityTracking;
 
-/// <summary>Lee resultados autorizados en lote mientras la guardia de SEG-01 permanece cerrada.</summary>
-public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapabilityStateReader capability)
+/// <summary>Lee resultados autorizados y comprueba la evidencia de sincronización disponible.</summary>
+public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapabilityStateReader capability,
+    ISyncEvidenceReader evidenceReader)
     : IActivityTrackingResultsSource
 {
     public async Task<TrackingResults> ReadAsync(IReadOnlyList<Guid> authorizedAssignmentIds,
@@ -22,10 +23,7 @@ public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapab
         if (ids.Length == 0) return new(evaluations, fields);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        // El mismo bloqueo que usa SEG-01 impide interpretar evidencia desconocida como ausencia.
-        if (await capability.ReadLockedAsync(cancellationToken) != SyncCapabilityState.ClosedWithoutConfirmations)
-            return new(evaluations, fields);
-
+        // Leer antes del bloqueo de capacidad evita invertir el orden de bloqueo de los escritores de resultados.
         var rows = await (from assignment in db.ActivityAssignments.AsNoTracking()
                           where ids.Contains(assignment.Id)
                           join result in db.ActivityResults.AsNoTracking() on assignment.Id equals result.AssignmentId into matching
@@ -33,8 +31,15 @@ public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapab
                           select new { assignment.Id, assignment.CriterionSnapshot, assignment.TemplateSnapshot,
                               HasResult = result != null, Values = result == null ? null : result.Values })
             .ToArrayAsync(cancellationToken);
-        foreach (var row in rows)
+        var state = await capability.ReadLockedAsync(cancellationToken);
+        if (state is not (SyncCapabilityState.ClosedWithoutConfirmations or SyncCapabilityState.SendingEnabled or SyncCapabilityState.ConfirmationsImported))
+            return new(evaluations, fields);
+
+        foreach (var row in rows.OrderBy(item => item.Id))
         {
+            var evidence = await evidenceReader.ReadAsync(row.Id, cancellationToken);
+            if (evidence.Status == SyncEvidenceStatus.Unavailable ||
+                (!row.HasResult && (evidence.Status == SyncEvidenceStatus.Confirmed || evidence.HasTemporaryProtection))) continue;
             var projection = ActivityTrackingResultsProjection.Project(row.CriterionSnapshot, row.TemplateSnapshot, row.HasResult, row.Values);
             if (projection is null) continue;
             evaluations.Add(row.Id, projection.Evaluation);
