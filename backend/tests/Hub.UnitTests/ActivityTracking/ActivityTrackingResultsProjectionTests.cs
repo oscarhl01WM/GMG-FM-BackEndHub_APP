@@ -79,5 +79,8 @@ public sealed class ActivityTrackingResultsProjectionTests
         Assert.NotNull(projected);
         Assert.Equal("approved", projected.Evaluation.ActivityState.Value);
         Assert.Equal("Asistió", projected.Evaluation.Result.Display);
+        Assert.Equal("Segunda, Primera", projected.Fields[selection].Display);
+        Assert.Equal("permiso recibido", projected.Fields[local].Display);
+        Assert.Equal("missing", projected.Fields[missing].State);
     }
 }

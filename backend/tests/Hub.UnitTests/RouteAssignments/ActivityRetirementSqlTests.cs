@@ -1,6 +1,9 @@
 using Hub.Api.Observability;
 using Hub.Business.Authorization;
 using Hub.Business.ActivityResults;
+using Hub.Business.Activities;
+using Hub.Business.ActivityTracking;
+using Hub.Business.ActivityTypes;
 using Hub.Business.Identity;
 using Hub.Business.RouteAssignments;
 using Hub.Models.Activities;
@@ -11,6 +14,7 @@ using Hub.Models.Routes;
 using Hub.Models.Students;
 using Hub.Repositories.Identity;
 using Hub.Repositories.ActivityResults;
+using Hub.Repositories.ActivityTracking;
 using Hub.Repositories.Activities;
 using Hub.Repositories.Persistence;
 using Hub.Repositories.RouteAssignments;
@@ -18,6 +22,7 @@ using Hub.Models.RouteAssignments;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using System.Data;
 using System.Data.Common;
 using System.Text.Json;
@@ -49,6 +54,273 @@ public sealed class ActivityRetirementSqlTests
         var result = await availability.EvaluateAsync(fixture.AssignmentId, values, default);
         Assert.False(result.CanRequestSend);
         await transaction.RollbackAsync();
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkServiceSavesEligibleSqlRowAndOmitsRetiredRow()
+    {
+        var active = await SeedAsync(); var retired = await SeedAsync();
+        await ConfigureResultAsync(active); await ConfigureResultAsync(retired);
+        await using (var db = CreateDb())
+            await db.ActivityAssignments.Where(row => row.Id == retired.AssignmentId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.Status, 1));
+        await using var provider = BulkProvider([active.Business, retired.Business]);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var value = JsonSerializer.SerializeToElement(80);
+        var request = new BulkCriterionRequest([new(active.AssignmentId, "none"), new(retired.AssignmentId, "none")], "minimumGrade", value);
+        var preview = await service.PreviewAsync(active.ActorId, request, default);
+        Assert.Equal("complete", preview[0].Classification);
+        Assert.Equal("unavailable", preview[1].Status);
+        var saved = await service.SaveAsync(active.ActorId, request, default);
+        Assert.Equal("saved", saved[0].Status);
+        Assert.Null(saved[0].SendStatus);
+        Assert.Equal("unavailable", saved[1].Status);
+        await using var verify = CreateDb();
+        var result = await verify.ActivityResults.AsNoTracking().SingleAsync(row => row.AssignmentId == active.AssignmentId);
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(row => row.ResultId == result.Id).ToArrayAsync());
+        Assert.False(await verify.ActivityResults.AnyAsync(row => row.AssignmentId == retired.AssignmentId));
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkSendCommitsResultAndRequestTogetherWithoutDispatching()
+    {
+        var fixture = await SeedAsync("select");
+        await ConfigureResultAsync(fixture);
+        await using var provider = BulkProvider([fixture.Business], realSender: true);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var operation = Guid.NewGuid();
+        var request = new BulkCriterionRequest([new(fixture.AssignmentId, "none", RequestSend: true, OperationId: operation)],
+            "minimumGrade", JsonSerializer.SerializeToElement(80));
+        var result = Assert.Single(await service.SaveAsync(fixture.ActorId, request, default));
+        Assert.Equal("saved", result.Status);
+        Assert.Equal("queued", result.SendStatus);
+        await using var verify = CreateDb();
+        var saved = await verify.ActivityResults.AsNoTracking().SingleAsync(row => row.AssignmentId == fixture.AssignmentId);
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(row => row.ResultId == saved.Id).ToArrayAsync());
+        var queued = await verify.ActivitySendRequests.AsNoTracking().SingleAsync(row => row.OperationId == operation);
+        Assert.Equal("queued", queued.State);
+        using var fields = JsonDocument.Parse(queued.FrozenFields);
+        var principal = Assert.Single(fields.RootElement.EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, principal.GetProperty("fieldId").ValueKind);
+        Assert.Equal(JsonValueKind.String, principal.GetProperty("value").ValueKind);
+        Assert.Single(await verify.ActivitySendAssignmentBarriers.AsNoTracking().Where(row => row.AssignmentId == fixture.AssignmentId).ToArrayAsync());
+        Assert.Equal("conflict", Assert.Single(await service.SaveAsync(fixture.ActorId, request, default)).Status);
+        Assert.Single(await verify.ActivitySendRequests.AsNoTracking().Where(row => row.AssignmentId == fixture.AssignmentId).ToArrayAsync());
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkSendUsesLinkedSpecialFieldsAndExcludesLocalFieldsAndCriterion()
+    {
+        var fixture = await SeedAsync("select");
+        await ConfigureResultAsync(fixture);
+        var special = Guid.NewGuid(); var local = Guid.NewGuid();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var properties = new[] { new SpecialPropertyView(special, "Centro", "text", false, true, "centro", null) };
+        var template = new ActivityTemplateView(1, properties, [], [new(local, "Comentario", "text", false)]);
+        await using (var db = CreateDb())
+        {
+            var assignment = await db.ActivityAssignments.SingleAsync(row => row.Id == fixture.AssignmentId);
+            assignment.TemplateSnapshot = JsonSerializer.Serialize(template, options);
+            var type = await db.ActivityTypes.SingleAsync(row => row.Id == assignment.TypeId);
+            type.UpdateSpecialProperties(JsonSerializer.Serialize(properties, options));
+            await db.SaveChangesAsync();
+        }
+        ActivityResultSaved first;
+        await using (var db = CreateDb())
+        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
+        {
+            var values = new ActivityResultValues(JsonSerializer.SerializeToElement(75), [],
+                [new(special, JsonSerializer.SerializeToElement("Centro sintético")), new(local, JsonSerializer.SerializeToElement("interno"))]);
+            first = await new ActivityResultRepository(db, new AbsentEvidence(), new SystemClock()).StageAsync(
+                new(fixture.Business.StudentId, fixture.AssignmentId, fixture.ActorId, "none", values, false), default);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        await using var provider = BulkProvider([fixture.Business], realSender: true);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var operation = Guid.NewGuid();
+        var result = Assert.Single(await service.SaveAsync(fixture.ActorId,
+            new([new(fixture.AssignmentId, first.Version, RequestSend: true, OperationId: operation)],
+                "minimumGrade", JsonSerializer.SerializeToElement(80)), default));
+        Assert.Equal("queued", result.SendStatus);
+        await using var verify = CreateDb();
+        var queued = await verify.ActivitySendRequests.AsNoTracking().SingleAsync(row => row.OperationId == operation);
+        using var fields = JsonDocument.Parse(queued.FrozenFields);
+        var frozen = fields.RootElement.EnumerateArray().ToArray();
+        Assert.Equal(2, frozen.Length);
+        Assert.Single(frozen, field => field.GetProperty("fieldId").ValueKind == JsonValueKind.Null);
+        var linked = Assert.Single(frozen, field => field.GetProperty("fieldId").ValueKind == JsonValueKind.String);
+        Assert.Equal(special, linked.GetProperty("fieldId").GetGuid());
+        Assert.Equal("centro", linked.GetProperty("internalName").GetString());
+        Assert.Equal("Centro sintético", linked.GetProperty("value").GetString());
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkSendRejectionRollsBackBeforeSavingLocally()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        await using var provider = BulkProvider([fixture.Business], rejectAfterStage: true);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var request = new BulkCriterionRequest([new(fixture.AssignmentId, "none", RequestSend: true, OperationId: Guid.NewGuid())],
+            "minimumGrade", JsonSerializer.SerializeToElement(80));
+        var result = Assert.Single(await service.SaveAsync(fixture.ActorId, request, default));
+        Assert.Equal("saved", result.Status);
+        Assert.Equal("mapping_changed", result.SendFailureCode);
+        await using var verify = CreateDb();
+        var saved = await verify.ActivityResults.AsNoTracking().SingleAsync(row => row.AssignmentId == fixture.AssignmentId);
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(row => row.ResultId == saved.Id).ToArrayAsync());
+        Assert.False(await verify.ActivitySendRequests.AnyAsync(row => row.AssignmentId == fixture.AssignmentId));
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkSendOfUnchangedValueKeepsTheExistingRevision()
+    {
+        var fixture = await SeedAsync("select");
+        await ConfigureResultAsync(fixture);
+        await using var provider = BulkProvider([fixture.Business], realSender: true);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var value = JsonSerializer.SerializeToElement(80);
+        Assert.Equal("saved", Assert.Single(await service.SaveAsync(fixture.ActorId,
+            new([new(fixture.AssignmentId, "none")], "minimumGrade", value), default)).Status);
+        await using var verify = CreateDb();
+        var saved = await verify.ActivityResults.AsNoTracking().SingleAsync(row => row.AssignmentId == fixture.AssignmentId);
+        var operation = Guid.NewGuid();
+        var result = Assert.Single(await service.SaveAsync(fixture.ActorId,
+            new([new(fixture.AssignmentId, saved.Version.ToString("D"), RequestSend: true, OperationId: operation)], "minimumGrade", value), default));
+        Assert.Equal("unchanged", result.Status);
+        Assert.Equal("queued", result.SendStatus);
+        var replay = Assert.Single(await service.SaveAsync(fixture.ActorId,
+            new([new(fixture.AssignmentId, saved.Version.ToString("D"), RequestSend: true, OperationId: operation)], "minimumGrade", value), default));
+        Assert.Equal("unchanged", replay.Status);
+        Assert.Equal("queued", replay.SendStatus);
+        await using var scope = provider.CreateAsyncScope();
+        var sender = scope.ServiceProvider.GetRequiredService<IActivitySendRequestService>();
+        var changedProposal = new ActivitySendProposal(operation, "saveAndSend", saved.Version.ToString("D"),
+            new ActivityResultValues(JsonSerializer.SerializeToElement(81), [], []), false);
+        var conflict = await Assert.ThrowsAsync<ActivityResultWriteException>(() =>
+            sender.AcceptAsync(fixture.ActorId, fixture.AssignmentId, changedProposal, default));
+        Assert.Equal("send_operation_conflict", conflict.Code);
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(row => row.ResultId == saved.Id).ToArrayAsync());
+        Assert.Single(await verify.ActivitySendRequests.AsNoTracking().Where(row => row.OperationId == operation).ToArrayAsync());
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkSendPreservesLocalResultWhenTwoRowsShareAProtectedProperty()
+    {
+        var fixture = await SeedAsync("select");
+        await ConfigureResultAsync(fixture);
+        var second = Guid.NewGuid();
+        await using (var db = CreateDb())
+        {
+            var first = await db.ActivityAssignments.AsNoTracking().SingleAsync(row => row.Id == fixture.AssignmentId);
+            var activity = Guid.NewGuid(); var now = DateTimeOffset.UtcNow;
+            db.CatalogActivities.Add(new CatalogActivity(activity, first.TypeId, $"value-{activity:N}", "Otra actividad sintética", true,
+                "[]", """[{"kind":"minimumGrade","minimum":70}]""", fixture.ActorId, now));
+            db.ActivityAssignments.Add(new ActivityAssignmentRow { Id = second, StudentId = first.StudentId, ActivityId = activity,
+                TypeId = first.TypeId, AssignedByUserId = fixture.ActorId, AssignedAtUtc = now,
+                CriterionSnapshot = first.CriterionSnapshot, TemplateSnapshot = first.TemplateSnapshot });
+            await db.SaveChangesAsync();
+        }
+        await using var provider = BulkProvider([fixture.Business], realSender: true);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var request = new BulkCriterionRequest([
+            new(fixture.AssignmentId, "none", RequestSend: true, OperationId: Guid.NewGuid()),
+            new(second, "none", RequestSend: true, OperationId: Guid.NewGuid())], "minimumGrade", JsonSerializer.SerializeToElement(80));
+        var rows = await service.SaveAsync(fixture.ActorId, request, default);
+        Assert.Equal("queued", rows[0].SendStatus);
+        Assert.Equal("saved", rows[1].Status);
+        Assert.Equal("rejected", rows[1].SendStatus);
+        Assert.Equal("send_resource_busy", rows[1].SendFailureCode);
+        await using var verify = CreateDb();
+        Assert.Equal(2, await verify.ActivityResults.CountAsync(row => row.AssignmentId == fixture.AssignmentId || row.AssignmentId == second));
+        Assert.Single(await verify.ActivitySendRequests.AsNoTracking().Where(row => row.AssignmentId == fixture.AssignmentId || row.AssignmentId == second).ToArrayAsync());
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkSaveAndConcurrentRetirementPreserveTheSavedResult()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        var hold = new HoldBeforeSave();
+        await using var provider = BulkProvider([fixture.Business], hold);
+        var service = new ActivityTrackingBulkService(provider.GetRequiredService<IServiceScopeFactory>());
+        var request = new BulkCriterionRequest([new(fixture.AssignmentId, "none")], "minimumGrade", JsonSerializer.SerializeToElement(80));
+        var saving = service.SaveAsync(fixture.ActorId, request, default);
+        await hold.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var observed = new ObserveActorLock();
+        await using var retireDb = CreateDb(commandInterceptor: observed);
+        var retiring = Executor(retireDb).ExecuteAsync(new(fixture.ActorId, fixture.AssignmentId, Guid.NewGuid().ToString("D"), null), fixture.Business, default);
+        await observed.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        hold.Release.TrySetResult();
+        Assert.Equal("saved", Assert.Single(await saving).Status);
+        Assert.Equal("retired", (await retiring).Code);
+        await using var verify = CreateDb();
+        var result = await verify.ActivityResults.AsNoTracking().SingleAsync(row => row.AssignmentId == fixture.AssignmentId);
+        Assert.Equal("passed", result.CriterionState);
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(row => row.ResultId == result.Id).ToArrayAsync());
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task TrackingReadsOnlyTheAuthorizedCapturedFieldFromSql()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        var field = Guid.NewGuid();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var template = JsonSerializer.Serialize(new ActivityTemplateView(1, [], [], [new(field, "Centro", "text", false)]), options);
+        await using (var db = CreateDb())
+        {
+            await db.ActivityAssignments.Where(row => row.Id == fixture.AssignmentId)
+                .ExecuteUpdateAsync(update => update.SetProperty(row => row.TemplateSnapshot, template));
+            db.ActivityResults.Add(new ActivityResultRow { Id = Guid.NewGuid(), AssignmentId = fixture.AssignmentId,
+                Version = Guid.NewGuid(), CriterionState = "passed", IsComplete = true,
+                Values = JsonSerializer.Serialize(new ActivityResultValues(JsonSerializer.SerializeToElement(85), [],
+                    [new(field, JsonSerializer.SerializeToElement("Centro sintético"))]), options) });
+            await db.SaveChangesAsync();
+        }
+        await using var reader = CreateDb();
+        var values = await new SqlActivityTrackingResultsSource(reader, new ClosedTrackingGuard(), new AbsentEvidence()).ReadAsync(
+            [fixture.AssignmentId], [new(fixture.AssignmentId, field), new(Guid.NewGuid(), field)], default);
+        Assert.Equal("Centro sintético", Assert.Single(values.Fields).Value.Display);
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task BulkNoOpPreservesTheRevisionAndStillRejectsAStaleVersion()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
+        ActivityResultSaved first;
+        await using (var db = CreateDb())
+        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
+        {
+            first = await new ActivityResultRepository(db, new AbsentEvidence(), new SystemClock()).StageAsync(
+                new(fixture.Business.StudentId, fixture.AssignmentId, fixture.ActorId, "none", values, false), default);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        await using (var db = CreateDb())
+        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
+        {
+            var repository = new ActivityResultRepository(db, new AbsentEvidence(), new SystemClock());
+            var unchanged = await repository.StageAsync(new(fixture.Business.StudentId, fixture.AssignmentId, fixture.ActorId,
+                first.Version, values, false, true), default);
+            Assert.True(unchanged.Unchanged);
+            Assert.Equal(first.Version, unchanged.Version);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+        await using (var db = CreateDb())
+        await using (var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable))
+        {
+            var error = await Assert.ThrowsAsync<ActivityResultWriteException>(() =>
+                new ActivityResultRepository(db, new AbsentEvidence(), new SystemClock()).StageAsync(
+                    new(fixture.Business.StudentId, fixture.AssignmentId, fixture.ActorId, "none", values, false, true), default));
+            Assert.Equal("result_version_conflict", error.Code);
+        }
+        await using var verify = CreateDb();
+        Assert.Single(await verify.ActivityResultRevisions.AsNoTracking().Where(row => row.ResultId == first.Id).ToArrayAsync());
     }
 
     [IsolatedRetirementSqlFact]
@@ -489,6 +761,38 @@ public sealed class ActivityRetirementSqlTests
         return new(db, auth, audit ?? new TransactionalSecurityEventWriter(db), clock);
     }
 
+    private static ServiceProvider BulkProvider(IEnumerable<AssignmentBusinessContext> contexts, ISaveChangesInterceptor? interceptor = null,
+        bool realSender = false, bool rejectAfterStage = false)
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => CreateDb(interceptor));
+        services.AddSingleton<IAssignmentBusinessContextSource>(new FixedContexts(contexts));
+        services.AddSingleton<IClock, SystemClock>();
+        services.AddSingleton<ISyncEvidenceReader, AbsentEvidence>();
+        services.AddSingleton<IActivityResultSessionValidator, AlwaysValidResultSession>();
+        services.AddScoped<ITransactionalSecurityEventWriter, TransactionalSecurityEventWriter>();
+        services.AddScoped(provider => new BusinessAuthorizationService(new UserAccountRepository(provider.GetRequiredService<HubDbContext>()),
+            new NoCoverageAuthorizationReader(), new NoopSink(), provider.GetRequiredService<IClock>()));
+        services.AddScoped<IRouteAssignmentMutationAuthorizer, SqlRouteAssignmentMutationAuthorizer>();
+        services.AddScoped<IActivityResultRepository, ActivityResultRepository>();
+        services.AddScoped<IActivityResultQuery, ActivityResultQuery>();
+        services.AddScoped<IBulkActivityResultMutationAuthorizer, ActivityResultMutationAuthorizer>();
+        if (realSender || rejectAfterStage)
+        {
+            services.AddScoped<IActivitySendRequestService, SendRequestService>();
+            if (rejectAfterStage) services.AddScoped<IActivitySendRequestStore, RejectAfterStageStore>();
+            else
+            {
+                services.AddSingleton<IActivitySendSafetyPolicy, EnabledSendSafety>();
+                services.AddScoped<ActivitySendDestinationResolver>();
+                services.AddScoped<ActivitySendPrincipalSourceResolver>();
+                services.AddScoped<IActivitySendMappingApproval, ConfiguredActivitySendMappingApproval>();
+                services.AddScoped<IActivitySendRequestStore, ActivitySendRequestStore>();
+            }
+        }
+        return services.BuildServiceProvider();
+    }
+
     private static HubDbContext CreateDb(ISaveChangesInterceptor? interceptor = null, IDbCommandInterceptor? commandInterceptor = null)
     {
         var connection = Environment.GetEnvironmentVariable("HUB_RUT05_TEST_CONNECTION")!;
@@ -503,7 +807,7 @@ public sealed class ActivityRetirementSqlTests
         return new HubDbContext(options.Options);
     }
 
-    private static async Task<Fixture> SeedAsync()
+    private static async Task<Fixture> SeedAsync(string propertyType = "text")
     {
         await using var db = CreateDb();
         var actor = Guid.NewGuid(); var student = Guid.NewGuid(); var type = Guid.NewGuid(); var activity = Guid.NewGuid();
@@ -512,7 +816,7 @@ public sealed class ActivityRetirementSqlTests
         db.Accounts.Add(new UserAccount { Id = actor, Email = $"{actor:N}@example.invalid", Role = UserRole.SuperAdmin,
             Status = UserAccountStatus.Active, PasswordHash = "synthetic", CreatedAtUtc = now });
         db.Students.Add(new StudentRecord(student, $"deal-{student:N}", $"contact-{student:N}"));
-        db.ActivityTypes.Add(new ActivityType(type, $"tipo-{type:N}", $"tipo-{type:N}", "text"));
+        db.ActivityTypes.Add(new ActivityType(type, $"tipo-{type:N}", $"tipo-{type:N}", propertyType));
         db.CatalogActivities.Add(new CatalogActivity(activity, type, $"value-{activity:N}", "Actividad sintética", true, "[]", """[{"kind":"attendance","minimum":null}]""", actor, now));
         db.Routes.Add(new Route(route, actor, now));
         db.RouteVersions.Add(new RouteVersion(version, route, 1, "Ruta sintética", true, null, actor, now));
@@ -540,6 +844,16 @@ public sealed class ActivityRetirementSqlTests
         public Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken cancellationToken) =>
             Task.FromResult(SyncEvidenceReadResult.AuthoritativeAbsent());
     }
+    private sealed class RejectAfterStageStore(IActivityResultRepository results) : IActivitySendRequestStore
+    {
+        public Task<Guid?> FindStudentIdAsync(Guid assignmentId, CancellationToken token) => results.FindStudentIdAsync(assignmentId, token);
+        public async Task<ActivitySendAccepted> StageAsync(ActivitySendWrite request, CancellationToken token)
+        {
+            await results.StageAsync(new(request.StudentId, request.AssignmentId, request.ActorId, request.Proposal.Version,
+                request.Proposal.Values!, request.Proposal.CorrectionConfirmed), token);
+            throw new ActivityResultWriteException("mapping_changed");
+        }
+    }
     private sealed class EnabledSendSafety : IActivitySendSafetyPolicy
     {
         public bool Enabled => true;
@@ -549,6 +863,20 @@ public sealed class ActivityRetirementSqlTests
     {
         public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) =>
             Task.FromResult(SyncCapabilityState.ClosedWithoutConfirmations);
+    }
+    private sealed class ClosedTrackingGuard : ISyncCapabilityStateReader
+    {
+        public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) => Task.FromResult(SyncCapabilityState.ClosedWithoutConfirmations);
+    }
+    private sealed class AlwaysValidResultSession : IActivityResultSessionValidator
+    {
+        public Task<bool> IsValidAsync(Guid actorId, CancellationToken token) => Task.FromResult(true);
+    }
+    private sealed class FixedContexts(IEnumerable<AssignmentBusinessContext> contexts) : IAssignmentBusinessContextSource
+    {
+        private readonly Dictionary<Guid, AssignmentBusinessContext> _contexts = contexts.ToDictionary(context => context.StudentId);
+        public Task<AssignmentBusinessContext?> FindCurrentAsync(Guid actorId, Guid studentId, CancellationToken token) =>
+            Task.FromResult(_contexts.GetValueOrDefault(studentId));
     }
     private sealed class NoopSink : ISecurityEventSink
     {

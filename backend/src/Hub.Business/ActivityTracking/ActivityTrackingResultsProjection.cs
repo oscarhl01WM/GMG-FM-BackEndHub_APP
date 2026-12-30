@@ -5,7 +5,7 @@ using Hub.Business.ActivityResults;
 
 namespace Hub.Business.ActivityTracking;
 
-public sealed record TrackingResultProjection(TrackingEvaluation Evaluation);
+public sealed record TrackingResultProjection(TrackingEvaluation Evaluation, IReadOnlyDictionary<Guid, TrackingValue> Fields);
 
 /// <summary>Proyecta los valores de SEG-01 usando exclusivamente los snapshots de su asignación.</summary>
 public static class ActivityTrackingResultsProjection
@@ -29,7 +29,28 @@ public static class ActivityTrackingResultsProjection
                 "passed" => "approved", "failed" => "failed", "in_progress" => "in_progress", "pending" => "pending",
                 _ => throw new InvalidOperationException()
             };
-            return new(new(new("available", state), FormatResult(configuration, values)));
+            var storedFields = values.Fields.ToDictionary(field => field.FieldId);
+            var fields = new Dictionary<Guid, TrackingValue>();
+            foreach (var property in configuration.Template.SpecialProperties)
+            {
+                var value = storedFields[property.Id].Value;
+                if (!ActivityResultValueRules.IsPresent(value))
+                    fields.Add(property.Id, new("missing"));
+                else if (property.PropertyType == "select")
+                    fields.Add(property.Id, new("available", property.Options!.Single(option => option.Value == value!.Value.GetString()).Label));
+                else if (property.PropertyType == "multiSelect")
+                    fields.Add(property.Id, new("available", string.Join(", ", value!.Value.EnumerateArray()
+                        .Select(item => property.Options!.Single(option => option.Value == item.GetString()).Label))));
+                else
+                    fields.Add(property.Id, new("available", value!.Value.GetString()));
+            }
+            foreach (var field in configuration.Template.LocalFields)
+            {
+                var value = storedFields[field.Id].Value;
+                fields.Add(field.Id, ActivityResultValueRules.IsPresent(value)
+                    ? new("available", value!.Value.GetString()) : new("missing"));
+            }
+            return new(new(new("available", state), FormatResult(configuration, values)), fields);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException or
                                      NullReferenceException or KeyNotFoundException or FormatException or OverflowException)

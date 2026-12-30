@@ -4,6 +4,7 @@ namespace Hub.Business.ActivityResults;
 public static class ActivityResultWriteGuards
 {
     public const string AbsentVersion = "none";
+    private static readonly System.Text.Json.JsonSerializerOptions JsonOptions = new(System.Text.Json.JsonSerializerDefaults.Web);
 
     public static bool IsValidVersion(string? version) => version == AbsentVersion ||
         (Guid.TryParseExact(version, "D", out var token) && token != Guid.Empty);
@@ -13,13 +14,23 @@ public static class ActivityResultWriteGuards
         if (expected == AbsentVersion) return current is null;
         return Guid.TryParseExact(expected, "D", out var token) && token != Guid.Empty && current == token;
     }
+
+    /// <summary>Compara el documento completo para evitar revisiones sin cambios.</summary>
+    public static bool ValuesMatch(ActivityResultValues previous, ActivityResultValues proposed)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ArgumentNullException.ThrowIfNull(proposed);
+        return System.Text.Json.JsonElement.DeepEquals(System.Text.Json.JsonSerializer.SerializeToElement(previous, JsonOptions),
+            System.Text.Json.JsonSerializer.SerializeToElement(proposed, JsonOptions));
+    }
 }
 
 /// <summary>Solicitud interna; el servidor determina evaluación, identidad y evidencia.</summary>
 public sealed record ActivityResultWrite(Guid StudentId, Guid AssignmentId, Guid ActorId,
-    string Version, ActivityResultValues Values, bool CorrectionConfirmed);
+    string Version, ActivityResultValues Values, bool CorrectionConfirmed, bool SkipIfUnchanged = false);
 public sealed record ActivityResultSaved(Guid Id, string Version, ActivityResultEvaluation Evaluation,
-    ActivityResultValues? Values = null, bool HasConfirmedSync = false, DateTimeOffset? LastConfirmedAt = null, IReadOnlyCollection<Guid>? ProtectedFieldIds = null);
+    ActivityResultValues? Values = null, bool HasConfirmedSync = false, DateTimeOffset? LastConfirmedAt = null, IReadOnlyCollection<Guid>? ProtectedFieldIds = null,
+    bool Unchanged = false);
 
 /// <summary>Preparación de cambio dentro de la transacción autorizada del negocio.</summary>
 public interface IActivityResultRepository
@@ -70,14 +81,15 @@ public sealed record ActivityResultDetail(Guid AssignmentId, Guid StudentId, Gui
 }
 
 /// <summary>Elegibilidad de envío calculada por el servidor dentro de la consulta autorizada.</summary>
-public sealed record ActivitySendAvailabilityResult(bool CanRequestSend, string? VerifiedStatus = null, string? FailureCode = null);
+public sealed record ActivitySendAvailabilityResult(bool CanRequestSend, string? VerifiedStatus = null, string? FailureCode = null,
+    bool ContentAlreadySynced = false);
 public interface IActivitySendAvailability
 {
     Task<ActivitySendAvailabilityResult> EvaluateAsync(Guid assignmentId, ActivityResultValues values, CancellationToken token);
 }
 public sealed record ActivitySendOperationView(Guid OperationId, string State, string ResultVersion, string? FailureCode, bool IsRequester);
 public sealed record ActivityResultQueryResult(string Code, ActivityResultDetail? Detail = null, ActivityResultEvaluation? Evaluation = null,
-    ActivitySendOperationView? Operation = null);
+    ActivitySendOperationView? Operation = null, bool ContentAlreadySynced = false);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed record ActivityResultProposal([property: System.Text.Json.Serialization.JsonRequired] string Version, [property: System.Text.Json.Serialization.JsonRequired] ActivityResultValues Values, bool CorrectionConfirmed);
 
@@ -89,6 +101,13 @@ public interface IActivityResultQuery
         Task.FromResult(new ActivityResultQueryResult("result_unavailable"));
 }
 public interface IActivityResultMutationAuthorizer
+{
+    Task<Hub.Business.RouteAssignments.RouteMutationAuthorizationResult<ActivityResultSaved>> SaveAsync(Guid actorId, Guid assignmentId,
+        string version, ActivityResultValues values, bool correctionConfirmed, CancellationToken cancellationToken);
+}
+
+/// <summary>Guardado grupal que conserva la revisión cuando el documento no cambia.</summary>
+public interface IBulkActivityResultMutationAuthorizer
 {
     Task<Hub.Business.RouteAssignments.RouteMutationAuthorizationResult<ActivityResultSaved>> SaveAsync(Guid actorId, Guid assignmentId,
         string version, ActivityResultValues values, bool correctionConfirmed, CancellationToken cancellationToken);

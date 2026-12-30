@@ -58,6 +58,19 @@ public sealed class ActivityResultAuthorizationTests
     }
 
     [Fact]
+    public async Task BulkMutationAlsoRejectsARevokedSessionBeforeStaging()
+    {
+        var actor = Guid.NewGuid(); var student = Guid.NewGuid();
+        var repo = new FakeRepository { Student = student };
+        var source = new FakeSource { Business = new(student, BusinessLifecycleState.Active, actor, "1") };
+        IBulkActivityResultMutationAuthorizer service = new ActivityResultMutationAuthorizer(repo, source,
+            new FakeTransaction { Allowed = true }, new SequenceSession(false));
+        var error = await Assert.ThrowsAsync<ActivityResultWriteException>(() => service.SaveAsync(actor, Guid.NewGuid(), "none", new(null, [], []), false, default));
+        Assert.Equal("session_invalid", error.Code);
+        Assert.Null(repo.LastWrite);
+    }
+
+    [Fact]
     public async Task MutationHonorsPortfolioCoverageCrossGrantAndBusinessState()
     {
         var fixture = new CoordinationBusinessAuthorizationTestsFixture();

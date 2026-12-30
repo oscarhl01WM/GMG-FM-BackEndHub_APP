@@ -17,9 +17,9 @@ public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapab
         ArgumentNullException.ThrowIfNull(authorizedFieldKeys);
         cancellationToken.ThrowIfCancellationRequested();
         var evaluations = new Dictionary<Guid, TrackingEvaluation>();
-        // Los valores de campos especiales quedan fuera de la etapa actual.
         var fields = new Dictionary<TrackingFieldKey, TrackingValue>();
         var ids = authorizedAssignmentIds.Where(id => id != Guid.Empty).Distinct().ToArray();
+        var requested = authorizedFieldKeys.Where(key => key.AssignmentId != Guid.Empty && key.FieldId != Guid.Empty).ToHashSet();
         if (ids.Length == 0) return new(evaluations, fields);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -43,6 +43,11 @@ public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapab
             var projection = ActivityTrackingResultsProjection.Project(row.CriterionSnapshot, row.TemplateSnapshot, row.HasResult, row.Values);
             if (projection is null) continue;
             evaluations.Add(row.Id, projection.Evaluation);
+            foreach (var (fieldId, value) in projection.Fields)
+            {
+                var key = new TrackingFieldKey(row.Id, fieldId);
+                if (requested.Contains(key)) fields.Add(key, value);
+            }
         }
         await transaction.CommitAsync(cancellationToken);
         return new(evaluations, fields);
