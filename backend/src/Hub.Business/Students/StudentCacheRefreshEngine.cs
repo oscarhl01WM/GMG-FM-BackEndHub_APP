@@ -64,12 +64,27 @@ public sealed class StudentCacheRefreshEngine(
                 profile.DealFetchedAtUtc = now;
                 profile.DealLastFailureAtUtc = null;
                 profile.DealFailureCategory = null;
+                if (deal is { PeriodRead: true })
+                {
+                    profile.Period = deal.Period;
+                    profile.PeriodRead = true;
+                    profile.PeriodFetchedAtUtc = now;
+                    profile.PeriodLastFailureAtUtc = null;
+                    profile.PeriodFailureCategory = null;
+                }
+                else if (deal is not null && profile.DealState == StudentCacheComponentState.Available)
+                {
+                    profile.PeriodLastFailureAtUtc = now;
+                    profile.PeriodFailureCategory = "invalid_response";
+                }
             }
             else if (attemptedDeals.Contains(target.HubspotDealId))
             {
                 if (profile.DealFetchedAtUtc is null) profile.DealState = StudentCacheComponentState.Error;
                 profile.DealLastFailureAtUtc = now;
                 profile.DealFailureCategory = deals.Failures.GetValueOrDefault(target.HubspotDealId, "invalid_response");
+                profile.PeriodLastFailureAtUtc = now;
+                profile.PeriodFailureCategory = profile.DealFailureCategory;
             }
             if (contactSucceeded)
             {

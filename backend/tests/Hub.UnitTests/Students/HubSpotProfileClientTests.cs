@@ -454,6 +454,56 @@ public sealed class HubSpotProfileClientTests
         Assert.Equal(3, handler.Methods.Count);
     }
 
+    [Theory]
+    [InlineData("2026-2027")]
+    [InlineData(null)]
+    public async Task CacheDealRequestsAndPreservesConfirmedPeriod(string? period)
+    {
+        var body = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            id = "deal-a", properties = new { estado = "Activo", pipeline = "pipeline",
+                especialidad_tecnico = (string?)null, especialidad = (string?)null,
+                coordinador_a_cargo = (string?)null, periodo_de_ingreso = period }
+        });
+        var handler = new FakeHandler(_ => Json(body));
+        var deal = await CreateClient(handler).ReadCacheDealAsync("deal-a", default);
+        Assert.NotNull(deal);
+        Assert.Equal(period, deal.Period);
+        Assert.True(deal.PeriodRead);
+        Assert.Contains("periodo_de_ingreso", Uri.UnescapeDataString(Assert.Single(handler.Paths)));
+    }
+
+    [Fact]
+    public async Task CacheDealWithoutRequestedPeriodDoesNotClaimCoverage()
+    {
+        var handler = new FakeHandler(_ => Json("""
+            {"id":"deal-a","properties":{"estado":"Activo","pipeline":"pipeline","especialidad_tecnico":null,"especialidad":null,"coordinador_a_cargo":null}}
+            """));
+        var deal = await CreateClient(handler).ReadCacheDealAsync("deal-a", default);
+        Assert.NotNull(deal);
+        Assert.False(deal.PeriodRead);
+    }
+
+    [Fact]
+    public async Task CacheDealBatchDistinguishesNullPeriodFromMissingProperty()
+    {
+        var handler = new FakeHandler(request =>
+        {
+            using var body = System.Text.Json.JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            Assert.Contains(body.RootElement.GetProperty("properties").EnumerateArray(), value => value.GetString() == "periodo_de_ingreso");
+            return Json("""
+                {"status":"COMPLETE","results":[
+                  {"id":"deal-a","properties":{"estado":"Activo","pipeline":"pipeline","especialidad_tecnico":null,"especialidad":null,"coordinador_a_cargo":null,"periodo_de_ingreso":null}},
+                  {"id":"deal-b","properties":{"estado":"Activo","pipeline":"pipeline","especialidad_tecnico":null,"especialidad":null,"coordinador_a_cargo":null}}
+                ]}
+                """);
+        });
+        var result = await CreateClient(handler).ReadCacheDealsAsync(["deal-a", "deal-b"], default);
+        Assert.Null(result.Values["deal-a"].Period);
+        Assert.True(result.Values["deal-a"].PeriodRead);
+        Assert.False(result.Values["deal-b"].PeriodRead);
+    }
+
     private static HubSpotProfileClient CreateClient(FakeHandler handler) =>
         new(new HttpClient(handler) { BaseAddress = new Uri("https://api.hubapi.com/") });
 

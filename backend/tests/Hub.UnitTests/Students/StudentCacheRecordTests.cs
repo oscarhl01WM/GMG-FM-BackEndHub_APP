@@ -41,6 +41,24 @@ public sealed class StudentCacheRecordTests
     }
 
     [Fact]
+    public void PeriodCoverageCannotRegressOrChangeAtSameTimestamp()
+    {
+        var id = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var previous = new StudentCrmCacheRecord(id, 0, "contact")
+        { DealFetchedAtUtc = now, PeriodFetchedAtUtc = now, DealState = StudentCacheComponentState.Available, PeriodRead = true, Period = "2026" };
+        var missing = new StudentCrmCacheRecord(id, 0, "contact")
+        { DealFetchedAtUtc = now.AddMinutes(1), DealState = StudentCacheComponentState.Available, PeriodRead = false };
+        var changed = new StudentCrmCacheRecord(id, 0, "contact")
+        { DealFetchedAtUtc = now, PeriodFetchedAtUtc = now, DealState = StudentCacheComponentState.Available, PeriodRead = true, Period = null };
+        Assert.False(missing.DoesNotRegressFrom(previous));
+        Assert.False(changed.DoesNotRegressFrom(previous));
+        changed.DealFetchedAtUtc = now.AddMinutes(1);
+        changed.PeriodFetchedAtUtc = now.AddMinutes(1);
+        Assert.True(changed.DoesNotRegressFrom(previous));
+    }
+
+    [Fact]
     public void Snapshot_RequiresOrdinalContactEquality()
     {
         var student = new StudentRecord(Guid.NewGuid(), "deal", "contact-a");
