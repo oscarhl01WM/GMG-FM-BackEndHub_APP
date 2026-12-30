@@ -43,7 +43,7 @@ public sealed class ActivitySendAvailability(HubDbContext db, ActivitySendPrinci
             {
                 var previous = JsonSerializer.Deserialize<PreparedSendField[]>(lastSuccess.FrozenFields, JsonOptions);
                 if (previous is null) return new(false);
-                if (SendFieldMapping.Equivalent(previous, fields)) return new(false, lastSuccess.State);
+                if (SendFieldMapping.Equivalent(previous, fields)) return new(false, lastSuccess.State, ContentAlreadySynced: true);
                 if (lastSuccess.State == "confirmed") status = "confirmed";
             }
             catch (JsonException) { return new(false); }

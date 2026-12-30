@@ -16,9 +16,15 @@ public interface IActivitySendRequestStore
     Task<ActivitySendAccepted> StageAsync(ActivitySendWrite request, CancellationToken token);
 }
 
+public interface IActivitySendRequestService
+{
+    Task<RouteMutationAuthorizationResult<ActivitySendAccepted>> AcceptAsync(Guid actorId, Guid assignmentId,
+        ActivitySendProposal? proposal, CancellationToken token);
+}
+
 /// <summary>Autoriza y acepta una solicitud dentro de la misma transacción de mutación.</summary>
 public sealed class SendRequestService(IActivitySendRequestStore store, IAssignmentBusinessContextSource source,
-    IRouteAssignmentMutationAuthorizer authorizer, IActivityResultSessionValidator sessions)
+    IRouteAssignmentMutationAuthorizer authorizer, IActivityResultSessionValidator sessions) : IActivitySendRequestService
 {
     public async Task<RouteMutationAuthorizationResult<ActivitySendAccepted>> AcceptAsync(Guid actorId, Guid assignmentId,
         ActivitySendProposal? proposal, CancellationToken token)

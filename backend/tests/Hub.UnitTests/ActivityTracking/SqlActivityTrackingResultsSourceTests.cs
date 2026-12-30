@@ -44,7 +44,8 @@ public sealed class SqlActivityTrackingResultsSourceTests
         Assert.Equal(2, values.Evaluations.Count);
         Assert.Equal("failed", values.Evaluations[old].ActivityState.Value);
         Assert.Equal("90", values.Evaluations[current].Result.Display);
-        Assert.Empty(values.Fields);
+        Assert.Equal("Anterior", values.Fields[new(old, field)].Display);
+        Assert.Equal("Actual", values.Fields[new(current, field)].Display);
         Assert.DoesNotContain(unauthorized, values.Evaluations.Keys);
         Assert.DoesNotContain(new TrackingFieldKey(unauthorized, field), values.Fields.Keys);
     }
@@ -110,9 +111,22 @@ public sealed class SqlActivityTrackingResultsSourceTests
             .ReadAsync([missing, invalid], [new(missing, field), new(invalid, field)], default);
         Assert.Equal("pending", result.Evaluations[missing].ActivityState.Value);
         Assert.Equal("missing", result.Evaluations[missing].Result.State);
-        Assert.Empty(result.Fields);
+        Assert.Equal("missing", result.Fields[new(missing, field)].State);
         Assert.DoesNotContain(invalid, result.Evaluations.Keys);
         Assert.DoesNotContain(new TrackingFieldKey(invalid, field), result.Fields.Keys);
+    }
+
+    [Fact]
+    public async Task DoesNotReturnFieldsNotExplicitlyRequestedOrFromAnotherSnapshot()
+    {
+        await using var db = Database();
+        var id = Guid.NewGuid(); var field = Guid.NewGuid(); var other = Guid.NewGuid();
+        db.ActivityAssignments.Add(Assignment(id, Guid.NewGuid(), field));
+        db.ActivityResults.Add(Result(id, field, 80, "Dato"));
+        await db.SaveChangesAsync();
+        var values = await new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.ClosedWithoutConfirmations), new Evidence(_ => SyncEvidenceReadResult.AuthoritativeAbsent()))
+            .ReadAsync([id], [new(id, other)], default);
+        Assert.Empty(values.Fields);
     }
 
     [Fact]
