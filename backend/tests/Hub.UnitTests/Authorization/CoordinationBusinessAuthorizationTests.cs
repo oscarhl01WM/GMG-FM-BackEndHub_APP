@@ -194,12 +194,14 @@ public sealed class CoordinationBusinessAuthorizationTests
             Guid.NewGuid(), BusinessLifecycleState.Active, owner.Id, null));
         Assert.Empty(fixture.Events);
     }
-    private sealed class Fixture : IUserAccountRepository, ICoverageAuthorizationReader, ISecurityEventSink, IClock
+    internal sealed class Fixture : IUserAccountRepository, ICoverageAuthorizationReader, ISecurityEventSink, IClock
     {
         private readonly Dictionary<Guid, UserAccount> _accounts = [];
         public List<SecurityEvent> Events { get; } = [];
         public HashSet<DateOnly> CoveredDates { get; } = [];
         public int CoverageChecks { get; private set; }
+        public int AccountLookups { get; private set; }
+        public Action<int>? OnAccountLookup { get; set; }
         public bool FailCoverageRead { get; set; }
         public DateOnly? LastCoverageDate { get; private set; }
         public DateTimeOffset UtcNow { get; set; } = new(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
@@ -226,8 +228,11 @@ public sealed class CoordinationBusinessAuthorizationTests
             Guid? businessId, BusinessLifecycleState state, Guid? ownerId = null, DateOnly? localDate = null) =>
             Service.AuthorizeAsync(new(actorId, action, businessId, state, ownerId, localDate), default);
 
-        public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken) =>
-            Task.FromResult(_accounts.GetValueOrDefault(id));
+        public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken)
+        {
+            OnAccountLookup?.Invoke(++AccountLookups);
+            return Task.FromResult(_accounts.GetValueOrDefault(id));
+        }
 
         public Task<UserAccount?> FindByEmailAsync(string email, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<IReadOnlyList<UserAccount>> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();

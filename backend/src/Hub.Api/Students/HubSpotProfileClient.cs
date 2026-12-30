@@ -17,7 +17,7 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
 
     public Task<StudentCrmBatch<StudentDealProjection>> ReadCacheDealsAsync(IReadOnlyList<string> dealIds,
         CancellationToken cancellationToken) => ReadCacheBatchAsync("deals", dealIds,
-        ["estado", "pipeline", "especialidad_tecnico", "especialidad", "coordinador_a_cargo"], ProjectDeal, cancellationToken);
+        ["estado", "pipeline", "especialidad_tecnico", "especialidad", "coordinador_a_cargo", "periodo_de_ingreso"], ProjectDeal, cancellationToken);
 
     public async Task<StudentContactProjection> ReadCacheContactAsync(string contactId, CancellationToken cancellationToken)
     {
@@ -35,7 +35,7 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
     {
         try
         {
-            using var response = await GetWithRetryAsync($"/crm/v3/objects/deals/{EscapeId(dealId)}?properties=estado,pipeline,especialidad_tecnico,especialidad,coordinador_a_cargo", cancellationToken);
+            using var response = await GetWithRetryAsync($"/crm/v3/objects/deals/{EscapeId(dealId)}?properties=estado,pipeline,especialidad_tecnico,especialidad,coordinador_a_cargo,periodo_de_ingreso", cancellationToken);
             if (response.StatusCode == HttpStatusCode.NotFound) return null;
             if (!response.IsSuccessStatusCode) throw HttpFailure(response);
             using var document = await ParseAsync(response, cancellationToken);
@@ -56,9 +56,12 @@ public sealed class HubSpotProfileClient(HttpClient client, Func<TimeSpan, Cance
     private static StudentDealProjection ProjectDeal(JsonElement item)
     {
         var properties = RequiredProperties(item);
+        var periodRead = properties.TryGetProperty("periodo_de_ingreso", out var periodValue) &&
+            periodValue.ValueKind is JsonValueKind.String or JsonValueKind.Null;
+        var period = periodRead ? ReadProperty(properties, "periodo_de_ingreso") : null;
         return new(ReadProperty(properties, "estado"), ReadProperty(properties, "pipeline"),
             ReadProperty(properties, "especialidad_tecnico"), ReadProperty(properties, "especialidad"),
-            ReadProperty(properties, "coordinador_a_cargo"), IsArchived(item));
+            ReadProperty(properties, "coordinador_a_cargo"), IsArchived(item), period, periodRead);
     }
 
     private async Task<StudentCrmBatch<T>> ReadCacheBatchAsync<T>(string objectType, IReadOnlyList<string> ids,

@@ -320,6 +320,8 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         cache.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
         cache.Property(x => x.ContactIdAtFetch).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2").IsRequired();
         cache.Property(x => x.CoordinatorId).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2");
+        cache.Property(x => x.Period).HasMaxLength(450).UseCollation("Latin1_General_100_BIN2");
+        cache.Property(x => x.PeriodFailureCategory).HasMaxLength(64);
         cache.Property(x => x.DealFailureCategory).HasMaxLength(64);
         cache.Property(x => x.ContactFailureCategory).HasMaxLength(64);
         cache.HasIndex(x => x.CoordinatorId);
