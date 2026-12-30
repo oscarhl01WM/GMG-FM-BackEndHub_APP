@@ -21,7 +21,7 @@ public sealed record TrackingValue(string State, string? Display = null);
 public sealed record TrackingState(string State, string? Value = null);
 public sealed record TrackingSpecialField(string Name, string State, string? Display = null);
 public sealed record TrackingSpecialFields(string State, IReadOnlyList<TrackingSpecialField> Items);
-public sealed record TrackingItem(Guid AssignmentId, bool Retired, string? Student, string? Identification,
+public sealed record TrackingItem(Guid AssignmentId, Guid StudentId, bool Retired, string? Student, string? Identification,
     string? Coordination, string ActivityType, string Activity, TrackingRoute Route,
     TrackingState ActivityState, TrackingValue Result, TrackingSpecialFields SpecialFields);
 public sealed record CoordinationOption(string Ref, string Label);

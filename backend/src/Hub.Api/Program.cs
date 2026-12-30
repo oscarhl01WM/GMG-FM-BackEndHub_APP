@@ -60,7 +60,7 @@ builder.Services.AddScoped<ManageCoverageService>();
 builder.Services.AddScoped<BusinessAuthorizationService>();
 builder.Services.AddScoped<BusinessBatchAuthorizationService>();
 builder.Services.AddScoped<IActivityTrackingQuery, SqlActivityTrackingQuery>();
-builder.Services.AddScoped<IActivityTrackingResultsSource, UnavailableActivityTrackingResultsSource>();
+builder.Services.AddScoped<IActivityTrackingResultsSource, SqlActivityTrackingResultsSource>();
 builder.Services.AddScoped<ICoordinationReferenceService, CoordinationReferenceService>();
 builder.Services.AddScoped<ActivityTrackingService>();
 builder.Services.AddScoped<StudentRepository>();

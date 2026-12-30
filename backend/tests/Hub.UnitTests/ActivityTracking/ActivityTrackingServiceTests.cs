@@ -1,4 +1,6 @@
 using Hub.Business.ActivityTracking;
+using Hub.Business.Activities;
+using Hub.Business.ActivityResults;
 using Hub.Business.Authorization;
 using Hub.Business.Students;
 using Hub.Models.Enums;
@@ -9,7 +11,12 @@ using Hub.Api.Controllers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Hub.Repositories.ActivityTracking;
+using Hub.Repositories.Persistence;
 using System.Security.Claims;
+using System.Text.Json;
 using Xunit;
 
 namespace Hub.UnitTests.ActivityTracking;
@@ -31,9 +38,30 @@ public sealed class ActivityTrackingServiceTests
         Assert.Equal(2, result.TotalPages);
         Assert.Equal(3, result.Items.Count);
         Assert.All(result.Items, item => Assert.Equal("unavailable", item.Result.State));
+        Assert.All(result.Items, item => Assert.Equal(reference.Id, item.StudentId));
         Assert.Equal(0, data.StateReads);
         Assert.Equal(0, data.ProfileReads);
         Assert.Equal(0, data.DirectoryReads);
+    }
+
+    [Fact]
+    public async Task TextFiltersIgnoreAccentsAcrossDisplayedColumns()
+    {
+        var reference = new StudentReference(Guid.NewGuid(), "deal", "contact");
+        var data = new StudentDirectoryServiceTests.FakeData([reference]);
+        var cache = CacheFor(reference, "María", "owner-a");
+        cache.Profiles[reference.Id].Identification = "CÉDULA";
+        var field = Guid.NewGuid();
+        var template = $"{{\"schemaVersion\":1,\"specialProperties\":[],\"modules\":[],\"localFields\":[{{\"id\":\"{field}\",\"name\":\"Autorización\",\"propertyType\":\"text\",\"isRequiredForCompletion\":false}}]}}";
+        var assignment = Assignment(reference.Id, "Formación") with { TemplateSnapshot = template };
+        var source = new Source(new TrackingResults(new Dictionary<Guid, TrackingEvaluation>
+        { [assignment.AssignmentId] = new(new("available", "approved"), new("available", "Asistió")) },
+            new Dictionary<TrackingFieldKey, TrackingValue> { [new(assignment.AssignmentId, field)] = new("available", "Permiso") }));
+        var service = Create(data, cache, new Query([assignment]), resultsSource: source);
+        var result = await service.ListAsync(data.ActorId(UserRole.SuperAdmin), UserRole.SuperAdmin,
+            new ActivityTrackingRequest { Student = "maria", Identification = "cedula", Activity = "formacion",
+                Result = "asistio", SpecialFields = "autorizacion" }, default);
+        Assert.Equal(assignment.AssignmentId, Assert.Single(result.Items).AssignmentId);
     }
 
     [Fact]
@@ -255,7 +283,9 @@ public sealed class ActivityTrackingServiceTests
         var selected = Assert.Single(initial.CoordinationOptions, option => option.Label == "Sur");
         var refreshed = await service.ListAsync(actor, UserRole.SuperAdmin,
             new ActivityTrackingRequest { Coordination = "ref:" + selected.Ref }, default);
-        Assert.Equal("Beatriz", Assert.Single(refreshed.Items).Student);
+        var row = Assert.Single(refreshed.Items);
+        Assert.Equal("Beatriz", row.Student);
+        Assert.Equal(second.Id, row.StudentId);
         var refreshedOption = Assert.Single(refreshed.CoordinationOptions, option => option.Label == "Sur");
         Assert.Equal("ref:" + refreshedOption.Ref, refreshed.SelectedCoordination);
         Assert.NotEqual(selected.Ref, refreshedOption.Ref);
@@ -349,6 +379,45 @@ public sealed class ActivityTrackingServiceTests
         Assert.Equal(second.AssignmentId, Assert.Single(missing.Items).AssignmentId);
     }
 
+    [Fact]
+    public async Task SavedResultsFilterTheCorrectHistoricalAssignment()
+    {
+        var reference = new StudentReference(Guid.NewGuid(), "deal", "contact");
+        var data = new StudentDirectoryServiceTests.FakeData([reference]);
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var field = Guid.NewGuid();
+        var criterion = JsonSerializer.Serialize(new[] { new ActivityCriterion("minimumGrade", 70) }, options);
+        var template = JsonSerializer.Serialize(new ActivityTemplateView(1, [], [], [new(field, "Comentarios", "text", false)]), options);
+        var old = Assignment(reference.Id, "Gira") with { Retired = true, CriterionSnapshot = criterion, TemplateSnapshot = template };
+        var current = Assignment(reference.Id, "Gira") with { CriterionSnapshot = criterion, TemplateSnapshot = template };
+        await using var db = new HubDbContext(new DbContextOptionsBuilder<HubDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString()).ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning)).Options);
+        foreach (var assignment in new[] { old, current })
+            db.ActivityAssignments.Add(new ActivityAssignmentRow { Id = assignment.AssignmentId, StudentId = assignment.StudentId,
+                ActivityId = Guid.NewGuid(), TypeId = Guid.NewGuid(), AssignedByUserId = Guid.NewGuid(),
+                Status = assignment.Retired ? 1 : 0, CriterionSnapshot = criterion, TemplateSnapshot = template });
+        ActivityResultRow Result(TrackingAssignment assignment, int grade, string comment) => new()
+        {
+            Id = Guid.NewGuid(), AssignmentId = assignment.AssignmentId, Version = Guid.NewGuid(), CriterionState = "pending",
+            Values = JsonSerializer.Serialize(new ActivityResultValues(JsonSerializer.SerializeToElement(grade), [],
+                [new(field, JsonSerializer.SerializeToElement(comment))]), options)
+        };
+        db.ActivityResults.AddRange(Result(old, 50, "Anterior"), Result(current, 85, "Permiso recibido"));
+        await db.SaveChangesAsync();
+        var source = new SqlActivityTrackingResultsSource(db, new ClosedGuard());
+        var service = Create(data, CacheFor(reference, "Ana", "owner-a"), new Query([old, current]), resultsSource: source);
+        var actor = data.ActorId(UserRole.SuperAdmin);
+        var filtered = await service.ListAsync(actor, UserRole.SuperAdmin, new ActivityTrackingRequest
+        { IncludeRetired = true, ActivityState = "approved", Result = "85" }, default);
+        var row = Assert.Single(filtered.Items);
+        Assert.Equal(current.AssignmentId, row.AssignmentId);
+        Assert.Equal("85", row.Result.Display);
+        Assert.Equal("unavailable", Assert.Single(row.SpecialFields.Items).State);
+        var previous = await service.ListAsync(actor, UserRole.SuperAdmin, new ActivityTrackingRequest
+        { IncludeRetired = true, ActivityState = "failed", Result = "50" }, default);
+        Assert.Equal(old.AssignmentId, Assert.Single(previous.Items).AssignmentId);
+    }
+
     private static ActivityTrackingService Create(StudentDirectoryServiceTests.FakeData data, StudentCacheServiceTests.Store cache, Query query,
         ICoordinationReferenceService? references = null, IActivityTrackingResultsSource? resultsSource = null)
     {
@@ -388,5 +457,10 @@ public sealed class ActivityTrackingServiceTests
     {
         public Task<TrackingResults> ReadAsync(IReadOnlyList<Guid> ids, IReadOnlyList<TrackingFieldKey> fields,
             CancellationToken cancellationToken) => throw new InvalidOperationException("Falla sintética");
+    }
+    private sealed class ClosedGuard : ISyncCapabilityStateReader
+    {
+        public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(SyncCapabilityState.ClosedWithoutConfirmations);
     }
 }

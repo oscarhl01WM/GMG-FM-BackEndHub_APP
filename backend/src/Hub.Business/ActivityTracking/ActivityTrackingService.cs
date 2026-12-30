@@ -1,4 +1,5 @@
 using Hub.Business.Authorization;
+using Hub.Business.Search;
 using Hub.Business.Students;
 using Hub.Models.Enums;
 using Hub.Models.Students;
@@ -111,7 +112,7 @@ public sealed class ActivityTrackingService(IStudentDirectoryRepository students
             var evaluation = ActivityTrackingProjection.Evaluation(row.AssignmentId, availableResults);
             var route = row.RouteUnavailable ? new TrackingRoute("unavailable") : row.RouteVersionId is null
                 ? new TrackingRoute("none") : new TrackingRoute("available", row.RouteName, row.RouteVersion);
-            return new Row(new(row.AssignmentId, row.Retired, business.Name, business.Identification, business.Coordination,
+            return new Row(new(row.AssignmentId, row.StudentId, row.Retired, business.Name, business.Identification, business.Coordination,
                 row.ActivityType, row.Activity, route, evaluation.ActivityState, evaluation.Result,
                 ActivityTrackingProjection.Fields(row.AssignmentId, templates[row.AssignmentId], availableResults)),
                 business.OwnerId, row.RouteVersionId, business.State);
@@ -131,8 +132,7 @@ public sealed class ActivityTrackingService(IStudentDirectoryRepository students
             }
             routeId = parsed;
         }
-        bool Has(string? source, string? filter) => string.IsNullOrWhiteSpace(filter) ||
-            (source?.Contains(filter.Trim(), StringComparison.OrdinalIgnoreCase) ?? false);
+        bool Has(string? source, string? filter) => TextSearch.Contains(source, filter);
         var matching = projected.Where(row =>
         {
             var item = row.Item;
