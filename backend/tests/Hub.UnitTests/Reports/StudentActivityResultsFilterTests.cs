@@ -87,6 +87,44 @@ public sealed class StudentActivityResultsFilterTests
         Assert.Equal(direct.AssignmentId, Assert.Single(page.Items).RowId);
         await Assert.ThrowsAsync<ArgumentException>(() => f.Read(new() { PageSize = 20 }));
     }
+    [Fact]
+    public async Task ConfiguredPipelineExcludesStaleProfilesAndMarksResultsPartial()
+    {
+        var f = new Fixture();
+        var current = f.Add("Activo", "2025", "Curso", true, "current");
+        var stale = f.Add("Activo", "2024", "Curso", true, "previous");
+        var page = await f.Read(new(), "current");
+        Assert.Equal(current.AssignmentId, Assert.Single(page.Items).RowId);
+        Assert.True(page.DataStatus.Partial);
+        Assert.DoesNotContain(page.Filters.Periods, option => option.Value == "2024");
+        Assert.DoesNotContain(page.Filters.Routes, option => option.Value == "ref:" + stale.RouteVersionId);
+        Assert.Equal(new[] { current.AssignmentId }, f.ResultSource.LastIds);
+    }
+
+    [Fact]
+    public async Task PreviouslyExcludedBusinessInCurrentPipelineMarksResultsPartial()
+    {
+        var f = new Fixture();
+        var current = f.Add("Activo", "2025", "Curso", false, "current");
+        var outdated = f.Add("Activo", "2024", "Curso", false, "current");
+        f.MarkExcluded(outdated);
+        var page = await f.Read(new(), "current");
+        Assert.Equal(current.AssignmentId, Assert.Single(page.Items).RowId);
+        Assert.True(page.DataStatus.Partial);
+        Assert.DoesNotContain(page.Filters.Periods, option => option.Value == "2024");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task MissingConfiguredPipelineDoesNotReturnResults(string? pipelineId)
+    {
+        var f = new Fixture();
+        f.Add("Activo", "2025", "Curso", false);
+        await Assert.ThrowsAsync<StudentCacheUnavailableException>(() => f.Read(new(), pipelineId));
+        Assert.Null(f.ResultSource.LastIds);
+    }
+
     private sealed class Fixture
     {
         private readonly CoordinationBusinessAuthorizationTests.Fixture accounts = new();
@@ -96,12 +134,12 @@ public sealed class StudentActivityResultsFilterTests
         private readonly List<TrackingAssignment> rows = [];
         public Results ResultSource { get; } = new();
         public Fixture() { actor = accounts.AddAccount(UserRole.Coordination).Id; }
-        public TrackingAssignment Add(string state, string period, string activity, bool route)
+        public TrackingAssignment Add(string state, string period, string activity, bool route, string pipeline = "pipeline")
         {
             var id = Guid.NewGuid(); var reference = new StudentReference(id, id.ToString(), id.ToString()); references.Add(reference);
             var now = DateTimeOffset.UtcNow;
             store.Profiles[id] = new StudentCrmCacheRecord(id, 0, reference.HubspotContactId)
-            { State = state, Pipeline = "pipeline", Archived = false, FirstName = id.ToString(), Period = period,
+            { State = state, Pipeline = pipeline, Archived = false, FirstName = id.ToString(), Period = period,
               DealState = StudentCacheComponentState.Available, DealFetchedAtUtc = now,
               ContactState = StudentCacheComponentState.Available, ContactFetchedAtUtc = now,
               PeriodRead = true, PeriodFetchedAtUtc = now };
@@ -109,15 +147,16 @@ public sealed class StudentActivityResultsFilterTests
                 route ? Guid.NewGuid() : null, route ? "Ruta" : null, route ? 1 : null);
             rows.Add(row); return row;
         }
+        public void MarkExcluded(TrackingAssignment row) => store.Profiles[row.StudentId].DealState = StudentCacheComponentState.Excluded;
         public void AddUnavailableRoute()
         {
             var row = Add("Activo", "2025", "Curso", false);
             rows[^1] = row with { RouteUnavailable = true };
         }
-        public Task<StudentActivityResultsPage> Read(StudentActivityResultsRequest request) => new StudentActivityResultsReportService(
+        public Task<StudentActivityResultsPage> Read(StudentActivityResultsRequest request, string? pipelineId = "pipeline") => new StudentActivityResultsReportService(
             new Directory(references), new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
             new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
-            new Query(rows), ResultSource, new References()).ListAsync(actor, request, default);
+            new Query(rows), ResultSource, new References(), pipelineId).ListAsync(actor, request, default);
     }
     private sealed class Directory(IReadOnlyList<StudentReference> refs) : IStudentDirectoryRepository
     {
@@ -126,7 +165,7 @@ public sealed class StudentActivityResultsFilterTests
     }
     private sealed class Query(IReadOnlyList<TrackingAssignment> rows) : IIndividualAssignmentQuery
     {
-        public Task<IReadOnlyList<TrackingAssignment>> ReadAsync(IReadOnlyList<Guid> ids, CancellationToken token) => Task.FromResult(rows);
+        public Task<IReadOnlyList<TrackingAssignment>> ReadAsync(IReadOnlyList<Guid> ids, CancellationToken token) => Task.FromResult<IReadOnlyList<TrackingAssignment>>(rows.Where(row => ids.Contains(row.StudentId)).ToArray());
     }
     public sealed class Results : IIndividualResultsSource
     {

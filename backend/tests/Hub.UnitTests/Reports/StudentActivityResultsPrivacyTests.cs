@@ -37,7 +37,7 @@ public sealed class StudentActivityResultsPrivacyTests
         var service = new StudentActivityResultsReportService(new Directory(refs),
             new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
             new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
-            new Query(refs), new Results(), new References());
+            new Query(refs), new Results(), new References(), "pipeline");
         var page = await service.ListAsync(actor.Id, new() { Coordination = "ref:token-" + selected }, default);
         Assert.Equal(2, page.Filters.Coordinations.Count);
         Assert.All(page.Filters.Coordinations, option => Assert.Equal("Nombre igual", option.Label));

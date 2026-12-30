@@ -94,7 +94,7 @@ public sealed class StudentActivityResultsAuthorizationTests
         Directory directory, StudentCacheServiceTests.Store store, Query query) => new(directory,
             new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
             new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
-            query, new Results(), new References());
+            query, new Results(), new References(), "pipeline");
 
     private sealed class Directory(IReadOnlyList<StudentReference> references) : IStudentDirectoryRepository
     {

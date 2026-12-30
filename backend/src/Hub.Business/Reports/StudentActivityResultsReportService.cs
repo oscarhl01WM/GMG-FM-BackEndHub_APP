@@ -8,7 +8,7 @@ namespace Hub.Business.Reports;
 /// <summary>Autoriza cada negocio antes de leer la caché y las asignaciones de la consulta individual.</summary>
 public sealed class StudentActivityResultsReportService(IStudentDirectoryRepository students, StudentCacheService cache,
     ReportAuthorization authorization, IIndividualAssignmentQuery assignments, IIndividualResultsSource results,
-    ICoordinationReferenceService coordinationReferences)
+    ICoordinationReferenceService coordinationReferences, string? pipelineId)
 {
     private static readonly HashSet<string> States = ["Activo", "Egresado", "Excluido", "Retiro voluntario"];
     private sealed record Business(StudentCrmCacheRecord Profile, IndividualValue Name, IndividualValue Identification,
@@ -24,6 +24,7 @@ public sealed class StudentActivityResultsReportService(IStudentDirectoryReposit
             request.Activity is not null && request.Activity.Length > 450)
             throw new ArgumentException("Parámetros de consulta inválidos.");
         await authorization.AuthorizeAsync(actorId, [], cancellationToken);
+        if (string.IsNullOrWhiteSpace(pipelineId)) throw new StudentCacheUnavailableException();
         var references = await students.ListAsync(cancellationToken);
         var permitted = (await authorization.AuthorizeAsync(actorId, references.Select(x => x.Id).ToArray(), cancellationToken)).ToHashSet();
         var readable = references.Where(x => permitted.Contains(x.Id)).ToArray();
@@ -36,8 +37,15 @@ public sealed class StudentActivityResultsReportService(IStudentDirectoryReposit
         {
             if (!cached.Profiles.TryGetValue(reference.Id, out var profile)) continue;
             if (!reference.MatchesCache(profile)) { partial = true; continue; }
+            if (profile.DealState == StudentCacheComponentState.Excluded)
+            {
+                // Una exclusión calculada para otro pipeline puede estar obsoleta.
+                if (profile.Archived == false && string.Equals(profile.Pipeline, pipelineId, StringComparison.Ordinal)) partial = true;
+                continue;
+            }
             if (profile.DealState != StudentCacheComponentState.Available) continue;
-            if (!States.Contains(profile.State ?? "") || profile.Archived != false || string.IsNullOrWhiteSpace(profile.Pipeline))
+            if (!States.Contains(profile.State ?? "") || profile.Archived != false ||
+                !string.Equals(profile.Pipeline, pipelineId, StringComparison.Ordinal))
             { partial = true; continue; }
             var name = string.Join(" ", new[] { profile.FirstName?.Trim(), profile.LastName?.Trim() }.Where(x => !string.IsNullOrEmpty(x)));
             var coordination = string.IsNullOrWhiteSpace(profile.CoordinatorId) ? new IndividualValue("missing") :
