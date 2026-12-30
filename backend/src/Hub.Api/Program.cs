@@ -63,6 +63,7 @@ builder.Services.AddScoped<BusinessAuthorizationService>();
 builder.Services.AddScoped<BusinessBatchAuthorizationService>();
 builder.Services.AddScoped<IActivityTrackingQuery, SqlActivityTrackingQuery>();
 builder.Services.AddScoped<IActivityTrackingResultsSource, SqlActivityTrackingResultsSource>();
+builder.Services.AddScoped<IRouteProgressSource, SqlRouteProgressSource>();
 builder.Services.AddScoped<ICoordinationReferenceService, CoordinationReferenceService>();
 builder.Services.AddScoped<ActivityTrackingService>();
 builder.Services.AddOptions<Hub.Api.Controllers.ActivityTrackingReportOptions>().Bind(builder.Configuration.GetSection("ActivityTrackingReport"));
