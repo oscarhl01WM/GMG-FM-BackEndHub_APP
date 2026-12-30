@@ -13,12 +13,12 @@ public sealed class SyncEvidenceReader(HubDbContext db, ISyncCapabilityStateRead
     public async Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken token)
     {
         if (assignmentId == Guid.Empty) throw new ArgumentException("La asignación es obligatoria.", nameof(assignmentId));
+        // La existencia del singleton no demuestra que se haya conservado todo el historial.
+        if (!safety.HistoryVerified) return SyncEvidenceReadResult.Unavailable();
         if (!db.Database.IsSqlServer() || db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("La evidencia requiere una transacción SQL autorizada.");
         var state = await capability.ReadLockedAsync(token);
         if (state is not (SyncCapabilityState.ClosedWithoutConfirmations or SyncCapabilityState.SendingEnabled or SyncCapabilityState.ConfirmationsImported))
-            return SyncEvidenceReadResult.Unavailable();
-        if (state != SyncCapabilityState.ClosedWithoutConfirmations && !safety.HistoryVerified)
             return SyncEvidenceReadResult.Unavailable();
         var evidence = await (from item in db.ActivitySendEvidence.AsNoTracking()
                               join request in db.ActivitySendRequests.AsNoTracking() on item.OperationId equals request.OperationId
@@ -43,9 +43,6 @@ public sealed class SyncEvidenceReader(HubDbContext db, ISyncCapabilityStateRead
                 if (ids is null) return SyncEvidenceReadResult.Unavailable();
                 fieldIds.UnionWith(ids);
             }
-            // Una fila cerrada recreada no es prueba suficiente si hay evidencia previa.
-            if (state == SyncCapabilityState.ClosedWithoutConfirmations && evidence.Count > 0 && !safety.HistoryVerified)
-                return SyncEvidenceReadResult.Unavailable();
             var result = evidence.Count == 0 ? SyncEvidenceReadResult.AuthoritativeAbsent() :
                 SyncEvidenceReadResult.Confirmed(new SyncEvidence(assignmentId, true, fieldIds.ToArray(), evidence[^1].Evidence.RecordedAtUtc));
             if (barrier is null) return result;

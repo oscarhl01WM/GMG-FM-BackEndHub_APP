@@ -37,6 +37,21 @@ public sealed class IsolatedRetirementSqlFactAttribute : FactAttribute
 public sealed class ActivityRetirementSqlTests
 {
     [IsolatedRetirementSqlFact]
+    public async Task CompleteResultWithoutPrincipalMappingCannotBeSent()
+    {
+        var fixture = await SeedAsync();
+        await ConfigureResultAsync(fixture);
+        await using var db = CreateDb();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var availability = new ActivitySendAvailability(db, new ActivitySendPrincipalSourceResolver(db),
+            new EnabledSendSafety(), new ClosedSendCapability());
+        var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
+        var result = await availability.EvaluateAsync(fixture.AssignmentId, values, default);
+        Assert.False(result.CanRequestSend);
+        await transaction.RollbackAsync();
+    }
+
+    [IsolatedRetirementSqlFact]
     public async Task ResultCommittedBeforeRetirementRemainsAvailableAndUnchanged()
     {
         var fixture = await SeedAsync();
@@ -524,6 +539,16 @@ public sealed class ActivityRetirementSqlTests
     {
         public Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken cancellationToken) =>
             Task.FromResult(SyncEvidenceReadResult.AuthoritativeAbsent());
+    }
+    private sealed class EnabledSendSafety : IActivitySendSafetyPolicy
+    {
+        public bool Enabled => true;
+        public bool HistoryVerified => true;
+    }
+    private sealed class ClosedSendCapability : ISyncCapabilityStateReader
+    {
+        public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(SyncCapabilityState.ClosedWithoutConfirmations);
     }
     private sealed class NoopSink : ISecurityEventSink
     {

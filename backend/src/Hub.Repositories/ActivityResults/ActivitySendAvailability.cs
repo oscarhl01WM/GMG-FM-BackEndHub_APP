@@ -28,15 +28,7 @@ public sealed class ActivitySendAvailability(HubDbContext db, ActivitySendPrinci
         {
             var configuration = AssignmentResultConfiguration.Read(assignment.CriterionSnapshot, assignment.TemplateSnapshot);
             var principal = await sources.FindAsync(assignment, token);
-            if (principal is null)
-            {
-                if (latest is not null && latest.State is not ("failed_not_applied" or "cancelled")) return new(false);
-                if (assignment.Status != 0 || !safety.Enabled || !safety.HistoryVerified ||
-                    !ActivityResultEvaluator.Evaluate(configuration, values, values).WouldComplete) return new(false, status, failure);
-                var current = await capability.ReadLockedAsync(token);
-                return new(current is SyncCapabilityState.ClosedWithoutConfirmations or SyncCapabilityState.SendingEnabled or SyncCapabilityState.ConfirmationsImported,
-                    status, failure);
-            }
+            if (principal is null) return new(false, status, failure);
             fields = SendFieldMapping.Prepare(configuration, values, principal).ToArray();
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException) { return new(false, status, failure); }
