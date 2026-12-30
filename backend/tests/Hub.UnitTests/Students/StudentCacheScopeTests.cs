@@ -3,6 +3,7 @@ using Hub.Api.Controllers;
 using Hub.Business.ActivityTypes;
 using Hub.Business.RouteAssignments;
 using Hub.Business.Students;
+using Hub.Models.Students;
 using Microsoft.AspNetCore.Authorization;
 using Xunit;
 
@@ -57,6 +58,80 @@ public sealed class StudentCacheScopeTests
             Assert.DoesNotContain(typeof(IStudentCrmBatchReader), parameters);
             Assert.DoesNotContain(typeof(IStudentCrmOwnerReader), parameters);
         }
+    }
+
+    [Theory]
+    [InlineData("Activo")]
+    [InlineData("Egresado")]
+    [InlineData("Excluido")]
+    [InlineData("Retiro voluntario")]
+    public async Task IndividualResultsRequiresPeriodAndContactForEveryListedState(string state)
+    {
+        var id = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var store = new StudentCacheServiceTests.Store();
+        store.Profiles[id] = new StudentCrmCacheRecord(id, 0, "contact")
+        {
+            State = state, Pipeline = "pipeline", Archived = false,
+            DealState = StudentCacheComponentState.Available, DealFetchedAtUtc = now,
+            ContactState = StudentCacheComponentState.Available, ContactFetchedAtUtc = now
+        };
+        var service = new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100);
+        var scope = Enum.Parse<StudentCacheReadScope>("IndividualResults");
+        var missingPeriod = await service.ReadAsync([id], default, scope);
+        Assert.True(missingPeriod.Pending);
+        Assert.Empty(missingPeriod.Profiles);
+        store.Profiles[id].PeriodRead = true;
+        store.Profiles[id].PeriodFetchedAtUtc = now;
+        var confirmedEmpty = await service.ReadAsync([id], default, scope);
+        Assert.False(confirmedEmpty.Pending);
+        Assert.Single(confirmedEmpty.Profiles);
+        store.Profiles[id].ContactFetchedAtUtc = null;
+        var missingContact = await service.ReadAsync([id], default, scope);
+        Assert.True(missingContact.Pending);
+        Assert.Empty(missingContact.Profiles);
+    }
+
+    [Fact]
+    public async Task IndividualResultsRequiresHistoricalOwnerAndWarnsOnStalePeriod()
+    {
+        var id = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var store = new StudentCacheServiceTests.Store();
+        store.Profiles[id] = new StudentCrmCacheRecord(id, 0, "contact")
+        {
+            State = "Egresado", Pipeline = "pipeline", Archived = false,
+            DealState = StudentCacheComponentState.Available, DealFetchedAtUtc = now,
+            ContactState = StudentCacheComponentState.Available, ContactFetchedAtUtc = now,
+            CoordinatorId = "owner", PeriodRead = true, PeriodFetchedAtUtc = now.AddHours(-25),
+            PeriodLastFailureAtUtc = now.AddMinutes(-1), PeriodFailureCategory = "unavailable"
+        };
+        var service = new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100);
+        var scope = Enum.Parse<StudentCacheReadScope>("IndividualResults");
+        Assert.True((await service.ReadAsync([id], default, scope)).Pending);
+        store.Owners["owner"] = new StudentCrmOwnerCacheRecord
+        { OwnerId = "owner", Name = "Coordinación", State = StudentCacheComponentState.Available, FetchedAtUtc = now };
+        var result = await service.ReadAsync([id], default, scope);
+        Assert.Single(result.Profiles);
+        Assert.Equal(store.Profiles[id].PeriodFetchedAtUtc, result.OldestAffectedAtUtc);
+    }
+
+    [Fact]
+    public async Task IndividualResultsDoesNotChangeAggregateReportScope()
+    {
+        var id = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var store = new StudentCacheServiceTests.Store();
+        store.Profiles[id] = new StudentCrmCacheRecord(id, 0, "contact")
+        { State = "Egresado", Pipeline = "pipeline", Archived = false,
+          DealState = StudentCacheComponentState.Available, DealFetchedAtUtc = now };
+        var service = new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100);
+        var aggregate = await service.ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.False(aggregate.Pending);
+        Assert.Single(aggregate.Profiles);
+        var individual = await service.ReadAsync([id], default, Enum.Parse<StudentCacheReadScope>("IndividualResults"));
+        Assert.True(individual.Pending);
+        Assert.Empty(individual.Profiles);
     }
 
     private static string FindProgram()

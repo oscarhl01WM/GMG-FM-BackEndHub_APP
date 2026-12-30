@@ -6,15 +6,13 @@ using Microsoft.EntityFrameworkCore;
 namespace Hub.Repositories.ActivityResults;
 
 /// <summary>Lee confirmaciones y protección temporal bajo la transacción autorizada.</summary>
-public sealed class SyncEvidenceReader(HubDbContext db, ISyncCapabilityStateReader capability, IActivitySendSafetyPolicy safety) : ISyncEvidenceReader
+public sealed class SyncEvidenceReader(HubDbContext db, ISyncCapabilityStateReader capability) : ISyncEvidenceReader
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken token)
     {
         if (assignmentId == Guid.Empty) throw new ArgumentException("La asignación es obligatoria.", nameof(assignmentId));
-        // La existencia del singleton no demuestra que se haya conservado todo el historial.
-        if (!safety.HistoryVerified) return SyncEvidenceReadResult.Unavailable();
         if (!db.Database.IsSqlServer() || db.Database.CurrentTransaction is null)
             throw new InvalidOperationException("La evidencia requiere una transacción SQL autorizada.");
         var state = await capability.ReadLockedAsync(token);

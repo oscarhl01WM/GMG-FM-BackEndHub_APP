@@ -17,7 +17,7 @@ public interface IActivitySendMappingApproval
 /// <summary>Prepara solicitud, resultado y barreras en la transacción autorizada del negocio.</summary>
 public sealed class ActivitySendRequestStore(HubDbContext db, ActivitySendDestinationResolver destinations,
     ActivitySendPrincipalSourceResolver sources, IActivityResultRepository results, ISyncEvidenceReader evidence,
-    IActivitySendMappingApproval approval, IActivitySendSafetyPolicy safety, IClock clock) : IActivitySendRequestStore
+    IActivitySendMappingApproval approval, IClock clock) : IActivitySendRequestStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -44,7 +44,6 @@ public sealed class ActivitySendRequestStore(HubDbContext db, ActivitySendDestin
                 throw new ActivityResultWriteException("send_operation_conflict");
             return new(existing.OperationId, existing.State, existing.ResultVersion.ToString("D"));
         }
-        if (!safety.Enabled || !safety.HistoryVerified) throw new ActivityResultWriteException("send_unavailable");
         var currentBarrier = await db.ActivitySendAssignmentBarriers.FromSqlInterpolated(
             $"SELECT * FROM [ACTIVITY_SEND_ASSIGNMENT_BARRIER] WITH (UPDLOCK, HOLDLOCK) WHERE [AssignmentId] = {assignment.Id}")
             .AsNoTracking().SingleOrDefaultAsync(token);

@@ -10,19 +10,18 @@ namespace Hub.Api.ActivityResults;
 
 /// <summary>Revalida y marca despachos en SQL; nunca mantiene la transacción durante HTTP.</summary>
 public sealed class SqlActivitySendDispatchStore(HubDbContext db, ISyncCapabilityStateReader capability,
-    ActivitySendPrincipalSourceResolver sources, IActivitySendMappingApproval approval, IActivitySendSafetyPolicy safety, IClock clock) : IActivitySendDispatchStore
+    ActivitySendPrincipalSourceResolver sources, IActivitySendMappingApproval approval, IClock clock) : IActivitySendDispatchStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task<ActivitySendDispatchWork?> BeginAsync(Guid operationId, CancellationToken token)
     {
-        if (!safety.Enabled || !safety.HistoryVerified) return null;
         var head = await FindHeadAsync(operationId, token);
         if (head is null) return null;
         await using var transaction = await BeginTransactionAsync(token);
         var locked = await LockAsync(operationId, head, token);
         if (locked is null || locked.Send.State != "queued") return null;
-        if (locked.Capability != SyncCapabilityState.SendingEnabled || !safety.Enabled || !safety.HistoryVerified) return null;
+        if (locked.Capability != SyncCapabilityState.SendingEnabled) return null;
         var fields = ReadFields(locked.Send.FrozenFields);
         var valid = locked.Student is not null && locked.Assignment is not null && locked.Result is not null &&
             locked.Student.Id == locked.Send.StudentId && locked.Assignment.StudentId == locked.Student.Id &&

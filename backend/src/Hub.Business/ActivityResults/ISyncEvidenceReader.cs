@@ -38,10 +38,3 @@ public interface ISyncCapabilityStateReader
 {
     Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken);
 }
-
-/// <summary>Habilitación y verificación del historial para el ambiente en ejecución.</summary>
-public interface IActivitySendSafetyPolicy
-{
-    bool Enabled { get; }
-    bool HistoryVerified { get; }
-}

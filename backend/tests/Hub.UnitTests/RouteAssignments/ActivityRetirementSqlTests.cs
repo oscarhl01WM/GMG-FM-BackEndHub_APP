@@ -42,6 +42,32 @@ public sealed class IsolatedRetirementSqlFactAttribute : FactAttribute
 public sealed class ActivityRetirementSqlTests
 {
     [IsolatedRetirementSqlFact]
+    public async Task ValidActivityCanBeSentWithoutManualConfiguration()
+    {
+        var fixture = await SeedAsync("select");
+        await ConfigureResultAsync(fixture);
+        await using var db = CreateDb();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var availability = new ActivitySendAvailability(db, new ActivitySendPrincipalSourceResolver(db), new ClosedSendCapability());
+        var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
+        Assert.True((await availability.EvaluateAsync(fixture.AssignmentId, values, default)).CanRequestSend);
+        await db.ActivityAssignments.Where(x => x.Id == fixture.AssignmentId).ExecuteUpdateAsync(x => x.SetProperty(y => y.Status, 1));
+        Assert.False((await availability.EvaluateAsync(fixture.AssignmentId, values, default)).CanRequestSend);
+        await transaction.RollbackAsync();
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task EvidenceCanBeReadWithoutManualHistoryFlag()
+    {
+        var fixture = await SeedAsync();
+        await using var db = CreateDb();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var evidence = await new SyncEvidenceReader(db, new ClosedSendCapability()).ReadAsync(fixture.AssignmentId, default);
+        Assert.Equal(SyncEvidenceStatus.AuthoritativeAbsent, evidence.Status);
+        await transaction.RollbackAsync();
+    }
+
+    [IsolatedRetirementSqlFact]
     public async Task CompleteResultWithoutPrincipalMappingCannotBeSent()
     {
         var fixture = await SeedAsync();
@@ -49,7 +75,7 @@ public sealed class ActivityRetirementSqlTests
         await using var db = CreateDb();
         await using var transaction = await db.Database.BeginTransactionAsync();
         var availability = new ActivitySendAvailability(db, new ActivitySendPrincipalSourceResolver(db),
-            new EnabledSendSafety(), new ClosedSendCapability());
+            new ClosedSendCapability());
         var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
         var result = await availability.EvaluateAsync(fixture.AssignmentId, values, default);
         Assert.False(result.CanRequestSend);
@@ -783,7 +809,6 @@ public sealed class ActivityRetirementSqlTests
             if (rejectAfterStage) services.AddScoped<IActivitySendRequestStore, RejectAfterStageStore>();
             else
             {
-                services.AddSingleton<IActivitySendSafetyPolicy, EnabledSendSafety>();
                 services.AddScoped<ActivitySendDestinationResolver>();
                 services.AddScoped<ActivitySendPrincipalSourceResolver>();
                 services.AddScoped<IActivitySendMappingApproval, ConfiguredActivitySendMappingApproval>();
@@ -853,11 +878,6 @@ public sealed class ActivityRetirementSqlTests
                 request.Proposal.Values!, request.Proposal.CorrectionConfirmed), token);
             throw new ActivityResultWriteException("mapping_changed");
         }
-    }
-    private sealed class EnabledSendSafety : IActivitySendSafetyPolicy
-    {
-        public bool Enabled => true;
-        public bool HistoryVerified => true;
     }
     private sealed class ClosedSendCapability : ISyncCapabilityStateReader
     {

@@ -93,7 +93,7 @@ public sealed partial class RouteProgressSqlTests
         await using var writer = Database(writerLock);
         await using var writerTransaction = await writer.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var writerGuard = new SqlSyncCapabilityStateReader(writer);
-        var repository = new ActivityResultRepository(writer, new SyncEvidenceReader(writer, writerGuard, new SyntheticSafety()), new SystemClock());
+        var repository = new ActivityResultRepository(writer, new SyncEvidenceReader(writer, writerGuard), new SystemClock());
         var saving = repository.StageAsync(new(student, assignmentId, actor, resultVersion.ToString("D"),
             new ActivityResultValues(JsonSerializer.SerializeToElement(30), [], []), false), default);
         await writerLock.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
@@ -119,7 +119,7 @@ public sealed partial class RouteProgressSqlTests
         await using var firstTransaction = await firstWriter.Database.BeginTransactionAsync(IsolationLevel.Serializable);
         var firstGuard = new SqlSyncCapabilityStateReader(firstWriter);
         var firstRepository = new ActivityResultRepository(firstWriter,
-            new SyncEvidenceReader(firstWriter, firstGuard, new SyntheticSafety()), new SystemClock());
+            new SyncEvidenceReader(firstWriter, firstGuard), new SystemClock());
         await firstRepository.StageAsync(new(student, assignmentId, actor, failedVersion.ToString("D"),
             new ActivityResultValues(JsonSerializer.SerializeToElement(80), [], []), false), default);
         var readerLock = new ObserveStudentLock();
@@ -262,7 +262,7 @@ public sealed partial class RouteProgressSqlTests
     {
         var clock = new SystemClock();
         var auth = new BusinessAuthorizationService(new UserAccountRepository(db), new NoCoverageAuthorizationReader(), new NoopSink(), clock);
-        return new(db, auth, sessions, capability, new SyncEvidenceReader(db, capability, new SyntheticSafety()));
+        return new(db, auth, sessions, capability, new SyncEvidenceReader(db, capability));
     }
 
     private sealed class PausingGuard(ISyncCapabilityStateReader inner) : ISyncCapabilityStateReader
@@ -288,8 +288,6 @@ public sealed partial class RouteProgressSqlTests
     { public Task<bool> IsValidAsync(Guid actorId, CancellationToken cancellationToken) => Task.FromResult(false); }
     private sealed class FailingSession : IActivityResultSessionValidator
     { public Task<bool> IsValidAsync(Guid actorId, CancellationToken cancellationToken) => throw new InvalidOperationException("synthetic"); }
-    private sealed class SyntheticSafety : IActivitySendSafetyPolicy
-    { public bool Enabled => false; public bool HistoryVerified => true; }
     private sealed class UnknownGuard : ISyncCapabilityStateReader
     { public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) => Task.FromResult(SyncCapabilityState.Unknown); }
     private sealed class ObserveStudentLock : DbCommandInterceptor

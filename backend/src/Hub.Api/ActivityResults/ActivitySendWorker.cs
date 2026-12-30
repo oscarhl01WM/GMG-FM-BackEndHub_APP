@@ -34,8 +34,6 @@ public sealed class ActivitySendWorker(IServiceScopeFactory scopes, ILogger<Acti
     private async Task RecoverStaleAsync(CancellationToken token)
     {
         using var scope = scopes.CreateScope();
-        var safety = scope.ServiceProvider.GetRequiredService<IActivitySendSafetyPolicy>();
-        if (!safety.HistoryVerified) return;
         var db = scope.ServiceProvider.GetRequiredService<HubDbContext>();
         var now = DateTimeOffset.UtcNow;
         foreach (var id in retryAfter.Where(item => item.Value <= now).Select(item => item.Key).ToArray()) retryAfter.Remove(id);
@@ -54,8 +52,6 @@ public sealed class ActivitySendWorker(IServiceScopeFactory scopes, ILogger<Acti
     private async Task ProcessNextAsync(CancellationToken token)
     {
         using var scope = scopes.CreateScope();
-        var safety = scope.ServiceProvider.GetRequiredService<IActivitySendSafetyPolicy>();
-        if (!safety.Enabled || !safety.HistoryVerified) return;
         var now = DateTimeOffset.UtcNow;
         foreach (var id in retryAfter.Where(item => item.Value <= now).Select(item => item.Key).ToArray()) retryAfter.Remove(id);
         var excluded = retryAfter.Keys.ToArray();

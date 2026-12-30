@@ -67,10 +67,16 @@ builder.Services.AddScoped<IRouteProgressSource, SqlRouteProgressSource>();
 builder.Services.AddScoped<ICoordinationReferenceService, CoordinationReferenceService>();
 builder.Services.AddScoped<ActivityTrackingService>();
 builder.Services.AddScoped<IActivityTrackingBulkService, ActivityTrackingBulkService>();
-builder.Services.AddOptions<Hub.Api.Controllers.ActivityTrackingReportOptions>().Bind(builder.Configuration.GetSection("ActivityTrackingReport"));
 builder.Services.AddScoped<IActivityTrackingReportQuery, ActivityTrackingReportQuery>();
 builder.Services.AddScoped<ReportAuthorization>();
 builder.Services.AddScoped<ActivityTrackingReportService>();
+builder.Services.AddScoped<IIndividualAssignmentQuery, StudentActivityResultsReportQuery>();
+builder.Services.AddScoped<IIndividualResultsSource, StudentActivityResultsValuesSource>();
+builder.Services.AddScoped(services => new StudentActivityResultsReportService(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<ReportAuthorization>(), services.GetRequiredService<IIndividualAssignmentQuery>(),
+    services.GetRequiredService<IIndividualResultsSource>(), services.GetRequiredService<ICoordinationReferenceService>(),
+    services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"]));
 builder.Services.AddScoped<StudentRepository>();
 builder.Services.AddScoped<IStudentIdentityRepository>(services => services.GetRequiredService<StudentRepository>());
 builder.Services.AddScoped<IStudentIdentityLookup>(services => services.GetRequiredService<StudentRepository>());
@@ -116,7 +122,6 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<IResultSessionContext, HttpResultSessionContext>();
 builder.Services.AddScoped<IActivityResultSessionValidator, SqlActivityResultSessionValidator>();
 builder.Services.AddScoped<ISyncCapabilityStateReader, SqlSyncCapabilityStateReader>();
-builder.Services.AddSingleton<IActivitySendSafetyPolicy, EnvironmentActivitySendSafetyPolicy>();
 builder.Services.AddScoped<ISyncEvidenceReader, SyncEvidenceReader>();
 builder.Services.AddScoped<ActivitySendDestinationResolver>();
 builder.Services.AddScoped<ActivitySendPrincipalSourceResolver>();
