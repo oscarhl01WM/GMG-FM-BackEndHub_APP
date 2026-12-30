@@ -93,6 +93,32 @@ public sealed class BusinessAuthorizationService(
         return decision;
     }
 
+    /// <summary>Evalúa cada lectura del mismo actor bajo los bloqueos del llamador, sin auditorías anticipadas.</summary>
+    public async Task<IReadOnlyList<BusinessBatchAuthorizationResult>> EvaluateReadBatchForTransactionAsync(
+        IReadOnlyList<BusinessAuthorizationContext> contexts, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(contexts);
+        if (contexts.Count == 0) return [];
+        ArgumentNullException.ThrowIfNull(contexts[0]);
+        var actorId = contexts[0].ActorAccountId;
+        foreach (var context in contexts)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentException.ThrowIfNullOrWhiteSpace(context.TargetType);
+            if (context.TargetType.Length > 80 || context.Action != ProtectedBusinessAction.Read ||
+                context.ActorAccountId != actorId || context.OwnerAccountId is not null)
+                throw new ArgumentException("El lote requiere lecturas del mismo actor sin propietario resuelto.", nameof(contexts));
+        }
+        var actor = actorId == Guid.Empty ? null : await accounts.FindByIdAsync(actorId, cancellationToken);
+        var results = new List<BusinessBatchAuthorizationResult>(contexts.Count);
+        foreach (var context in contexts)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            results.Add(new(context.BusinessId, await EvaluateAsync(context, actor, null, cancellationToken)));
+        }
+        return results;
+    }
+
     private async Task<(UserAccount? Actor, AuthorizationDecision Decision)> EvaluateContextAsync(
         BusinessAuthorizationContext context,
         CancellationToken cancellationToken)

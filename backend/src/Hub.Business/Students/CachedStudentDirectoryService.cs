@@ -1,5 +1,6 @@
 using Hub.Business.Authorization;
 using Hub.Business.Search;
+using Hub.Business.RouteAssignments;
 using Hub.Models.Enums;
 using Hub.Models.Students;
 
@@ -11,11 +12,14 @@ public sealed class StudentCacheUnavailableException : Exception;
 /// <summary>Directorio de estudiantes basado en proyecciones CRM de identidades autorizadas.</summary>
 public sealed class CachedStudentDirectoryService(
     IStudentDirectoryRepository students, StudentCacheService cache,
-    BusinessAuthorizationService authorization, BusinessBatchAuthorizationService batchAuthorization, TimeProvider clock) : IStudentDirectoryService
+    BusinessAuthorizationService authorization, BusinessBatchAuthorizationService batchAuthorization, TimeProvider clock,
+    IRouteProgressSource? progressSource = null) : IStudentDirectoryService
 {
     private const int PageSize = 20;
     private static readonly HashSet<string> AllowedStates = new(StringComparer.Ordinal)
         { "Activo", "Egresado", "Excluido", "Retiro voluntario" };
+    private static readonly HashSet<string> TrackingCodes = new(StringComparer.OrdinalIgnoreCase)
+        { "green", "yellow", "orange", "red", "no_results", "insufficient_results", "no_route" };
     private static readonly IReadOnlyDictionary<string, Func<StudentDirectoryItem, string?>> Columns =
         new Dictionary<string, Func<StudentDirectoryItem, string?>>(StringComparer.OrdinalIgnoreCase)
         {
@@ -26,10 +30,32 @@ public sealed class CachedStudentDirectoryService(
 
     public async Task<StudentDirectoryPage> ListAsync(Guid actorId, UserRole role, string state, int page,
         IReadOnlyDictionary<string, string>? filters, string? coordination, string? authenticatedEmail, CancellationToken cancellationToken)
+        => await ListAsync(actorId, role, state, page, filters, coordination, authenticatedEmail, null, cancellationToken);
+
+    /// <summary>Aplica los filtros de indicadores al conjunto autorizado antes de paginar.</summary>
+    public async Task<StudentDirectoryPage> ListAsync(Guid actorId, UserRole role, string state, int page,
+        IReadOnlyDictionary<string, string>? filters, string? coordination, string? authenticatedEmail,
+        StudentProgressRange? progressRange, CancellationToken cancellationToken)
     {
         if (!AllowedStates.Contains(state)) throw new ArgumentException("Estado inválido.", nameof(state));
         if (page < 1) throw new ArgumentOutOfRangeException(nameof(page));
+        if (progressRange is not null && (progressRange.Minimum is < 0 or > 100 || progressRange.Maximum is < 0 or > 100 ||
+            (progressRange.Minimum.HasValue && progressRange.Maximum.HasValue && progressRange.Minimum > progressRange.Maximum) ||
+            (progressRange.Minimum.HasValue && decimal.Round(progressRange.Minimum.Value, 2) != progressRange.Minimum.Value) ||
+            (progressRange.Maximum.HasValue && decimal.Round(progressRange.Maximum.Value, 2) != progressRange.Maximum.Value)))
+            throw new ArgumentException("Intervalo de avance inválido.", nameof(progressRange));
         var normalized = NormalizeFilters(filters);
+        normalized.Remove("trackingStatus", out var trackingFilter);
+        normalized.Remove("route", out var routeFilter);
+        Guid? routeVersionFilter = null;
+        var withoutRoute = string.Equals(routeFilter, "none", StringComparison.OrdinalIgnoreCase);
+        if (routeFilter is not null && !withoutRoute)
+        {
+            if (!routeFilter.StartsWith("ref:", StringComparison.OrdinalIgnoreCase) ||
+                !Guid.TryParse(routeFilter[4..], out var parsedVersion) || parsedVersion == Guid.Empty)
+                throw new ArgumentException("Filtro de ruta inválido.", nameof(filters));
+            routeVersionFilter = parsedVersion;
+        }
         var references = await students.ListAsync(cancellationToken);
         var decisions = await batchAuthorization.AuthorizeAsync(references.Select(reference =>
             new BusinessAuthorizationContext(actorId, ProtectedBusinessAction.Read, reference.Id,
@@ -81,12 +107,62 @@ public sealed class CachedStudentDirectoryService(
             matching = matching.Where(entry => string.Equals(entry.CoordinationLabel, requested, StringComparison.OrdinalIgnoreCase));
         if (normalized.Count > 0)
             matching = matching.Where(entry => normalized.All(filter => TextSearch.Contains(Columns[filter.Key](entry.Item), filter.Value)));
-        var filtered = matching.Select(entry => entry.Item).ToArray();
+        var candidates = matching.Select(entry => entry.Item).ToArray();
+        var summaries = progressSource is null || candidates.Length == 0
+            ? new Dictionary<Guid, RouteProgressSummary>()
+            : await progressSource.ReadAsync(actorId, candidates.Select(item => item.Id).ToArray(), cancellationToken);
+        var progressPartial = false;
+        var trackingPartial = false;
+        var routePartial = false;
+        var routeOptionsPartial = false;
+        var routeOptions = new Dictionary<Guid, StudentRouteOption>();
+        var selectedItems = new List<StudentDirectoryItem>();
+        foreach (var item in candidates)
+        {
+            var summary = summaries.GetValueOrDefault(item.Id) ??
+                new RouteProgressSummary(new("unavailable", null, null, null), "unavailable");
+            var currentRoute = summary.CurrentRoute ?? new CurrentRouteValue("unavailable", null);
+            if (currentRoute.Status == "available" && currentRoute.VersionId is Guid versionId && versionId != Guid.Empty &&
+                currentRoute.VersionNumber is > 0 && !string.IsNullOrWhiteSpace(currentRoute.Name))
+                routeOptions.TryAdd(versionId, new(versionId, currentRoute.Name.Trim(), currentRoute.VersionNumber.Value));
+            else if (currentRoute.Status != "no_route") routeOptionsPartial = true;
+            bool? progressMatch = progressRange is null ? true :
+                RouteProgressCalculator.MatchesProgress(summary.RouteProgress, progressRange.Minimum, progressRange.Maximum);
+            var label = TrackingLabel(summary.TrackingStatus);
+            bool? trackingMatch = trackingFilter is null ? true : label is null ? null :
+                TrackingCodes.Contains(trackingFilter)
+                    ? string.Equals(summary.TrackingStatus, trackingFilter, StringComparison.OrdinalIgnoreCase)
+                    : TextSearch.Contains(label, trackingFilter) ||
+                        TextSearch.Contains(LegacyTrackingLabel(summary.TrackingStatus), trackingFilter) ||
+                        TextSearch.Contains(PreviousTrackingLabel(summary.TrackingStatus), trackingFilter);
+            bool? routeMatch = routeFilter is null ? true : currentRoute.Status switch
+            {
+                "no_route" => withoutRoute,
+                "available" when withoutRoute => false,
+                "available" when currentRoute.VersionId is Guid id && id != Guid.Empty => id == routeVersionFilter,
+                _ => null
+            };
+            if (progressMatch == false || trackingMatch == false || routeMatch == false) continue;
+            if (progressMatch is null || trackingMatch is null || routeMatch is null)
+            {
+                progressPartial |= progressMatch is null;
+                trackingPartial |= trackingMatch is null;
+                routePartial |= routeMatch is null;
+                continue;
+            }
+            selectedItems.Add(item with { RouteProgress = summary.RouteProgress, TrackingStatus = summary.TrackingStatus,
+                CurrentRoute = currentRoute });
+        }
+        var filtered = selectedItems.ToArray();
         var totalPages = (int)Math.Ceiling((double)filtered.Length / PageSize);
         var offset = (long)(page - 1) * PageSize;
         var items = offset >= filtered.Length ? [] : filtered.Skip((int)offset).Take(PageSize).ToArray();
         var oldest = Earliest(OldestUsedByDirectory(result), ownerOutdated);
-        return new(items, page, totalPages, filtered.Length, options, selected, new(result.Partial, oldest is not null, oldest));
+        return new(items, page, totalPages, filtered.Length, options, selected,
+            new(result.Partial || progressPartial || trackingPartial || routePartial, oldest is not null, oldest,
+                progressPartial, trackingPartial, routePartial, routeOptionsPartial),
+            routeOptions.Values.OrderBy(option => option.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(option => option.Version).ToArray());
     }
 
     public async Task<StudentProfileItem?> GetAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken)
@@ -124,12 +200,32 @@ public sealed class CachedStudentDirectoryService(
         if (filters is null) return result;
         foreach (var (column, value) in filters)
         {
-            if (!Columns.ContainsKey(column)) throw new ArgumentException("Filtro de columna inválido.", nameof(filters));
+            if (!Columns.ContainsKey(column) && !string.Equals(column, "trackingStatus", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(column, "route", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Filtro de columna inválido.", nameof(filters));
             var query = value.Trim();
             if (query.Length > 0) result[column] = query;
         }
         return result;
     }
+
+    private static string? TrackingLabel(string status) => status switch
+    {
+        "green" => "Adecuado", "yellow" => "Atención", "orange" => "Prioridad alta", "red" => "Crítico",
+        "no_results" => "Sin resultados", "insufficient_results" => "Sin resultados suficientes", "no_route" => "Sin ruta",
+        _ => null
+    };
+
+    private static string? LegacyTrackingLabel(string status) => status switch
+    {
+        "green" => "Verde", "yellow" => "Amarillo", "orange" => "Naranja", "red" => "Rojo", _ => null
+    };
+
+    private static string? PreviousTrackingLabel(string status) => status switch
+    {
+        "green" => "Hasta 10 % reprobadas", "yellow" => "Más de 10 % y hasta 30 % reprobadas",
+        "orange" => "Más de 30 % y hasta 60 % reprobadas", "red" => "Más de 60 % reprobadas", _ => null
+    };
 
     private static string DisplayOwner(StudentCrmOwnerCacheRecord owner) => FirstAvailable(owner.Name, owner.Email) ?? "No disponible";
     private DateTimeOffset? OldestUsedByDirectory(StudentCacheReadResult result)

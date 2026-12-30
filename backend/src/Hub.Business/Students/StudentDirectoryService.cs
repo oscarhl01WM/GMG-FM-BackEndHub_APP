@@ -1,23 +1,38 @@
 using System.Reflection;
 using Hub.Business.Authorization;
 using Hub.Business.Search;
+using Hub.Business.RouteAssignments;
 using Hub.Models.Enums;
 
 namespace Hub.Business.Students;
 
 public sealed record StudentDirectoryItem(Guid Id, string? Name, string? Identification,
-    string? Specialty, string? Coordination);
+    string? Specialty, string? Coordination, RouteProgressValue? RouteProgress = null, string? TrackingStatus = null,
+    CurrentRouteValue? CurrentRoute = null);
 public sealed record StudentProfileItem(Guid Id, string? Name, string? Identification,
     string? Specialty, string? Coordination, string? Email, string? Phone, StudentProfileDataStatus? DataStatus = null);
 public sealed record StudentProfileDataStatus(bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc);
-public sealed record StudentDataStatus(bool Partial, bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc);
+public sealed record StudentDataStatus(bool Partial, bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc,
+    bool ProgressFilterPartial = false, bool TrackingFilterPartial = false, bool RouteFilterPartial = false,
+    bool RouteOptionsPartial = false);
+public sealed record StudentProgressRange(decimal? Minimum, decimal? Maximum);
+public sealed record StudentRouteOption(Guid Ref, string Name, int Version);
 public sealed record StudentDirectoryPage(IReadOnlyList<StudentDirectoryItem> Items, int Page, int TotalPages,
-    int Total, IReadOnlyList<string> CoordinationOptions, string? SelectedCoordination, StudentDataStatus? DataStatus = null);
+    int Total, IReadOnlyList<string> CoordinationOptions, string? SelectedCoordination, StudentDataStatus? DataStatus = null,
+    IReadOnlyList<StudentRouteOption>? RouteOptions = null);
 
 public interface IStudentDirectoryService
 {
     Task<StudentDirectoryPage> ListAsync(Guid actorId, UserRole role, string state, int page,
         IReadOnlyDictionary<string, string>? filters, string? coordination, string? authenticatedEmail, CancellationToken cancellationToken);
+    /// <summary>Consulta con rango de avance; los proveedores que no lo implementan fallan cerrados.</summary>
+    Task<StudentDirectoryPage> ListAsync(Guid actorId, UserRole role, string state, int page,
+        IReadOnlyDictionary<string, string>? filters, string? coordination, string? authenticatedEmail,
+        StudentProgressRange? progressRange, CancellationToken cancellationToken)
+    {
+        if (progressRange is not null) throw new StudentCacheUnavailableException();
+        return ListAsync(actorId, role, state, page, filters, coordination, authenticatedEmail, cancellationToken);
+    }
     Task<StudentProfileItem?> GetAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken);
 }
 
@@ -36,7 +51,7 @@ public sealed class StudentDirectoryService(
         { "Activo", "Egresado", "Excluido", "Retiro voluntario" };
     private static readonly IReadOnlyDictionary<string, PropertyInfo> TextFilterColumns = typeof(StudentDirectoryItem)
         .GetProperties(BindingFlags.Instance | BindingFlags.Public)
-        .Where(property => property.Name is not (nameof(StudentDirectoryItem.Id) or nameof(StudentDirectoryItem.Coordination))
+        .Where(property => property.Name is not (nameof(StudentDirectoryItem.Id) or nameof(StudentDirectoryItem.Coordination) or nameof(StudentDirectoryItem.TrackingStatus))
             && property.PropertyType == typeof(string))
         .ToDictionary(property => char.ToLowerInvariant(property.Name[0]) + property.Name[1..],
             property => property, StringComparer.OrdinalIgnoreCase);
@@ -47,6 +62,9 @@ public sealed class StudentDirectoryService(
     {
         if (!AllowedStates.Contains(state)) throw new ArgumentException("Estado inválido.", nameof(state));
         if (page < 1) throw new ArgumentOutOfRangeException(nameof(page));
+        if (filters?.Any(filter => (string.Equals(filter.Key, "trackingStatus", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(filter.Key, "route", StringComparison.OrdinalIgnoreCase)) &&
+            !string.IsNullOrWhiteSpace(filter.Value)) == true) throw new StudentCacheUnavailableException();
         var normalizedFilters = NormalizeFilters(filters);
 
         var references = await students.ListAsync(cancellationToken);
@@ -121,12 +139,15 @@ public sealed class StudentDirectoryService(
         if (normalizedFilters.Count > 0)
             matching = matching.Where(entry => MatchesFilters(entry.Item, normalizedFilters));
 
-        var filtered = matching.Select(entry => entry.Item).ToArray();
+        var filtered = matching.Select(entry => entry.Item with
+        { RouteProgress = new("unavailable", null, null, null), TrackingStatus = "unavailable",
+            CurrentRoute = new("unavailable", null) }).ToArray();
         var totalPages = (int)Math.Ceiling((double)filtered.Length / PageSize);
         var offset = (long)(page - 1) * PageSize;
         var items = offset >= filtered.Length ? [] : filtered.Skip((int)offset).Take(PageSize).ToArray();
 
-        return new(items, page, totalPages, filtered.Length, options, selectedCoordination);
+        return new(items, page, totalPages, filtered.Length, options, selectedCoordination,
+            new(false, false, null, RouteOptionsPartial: filtered.Length > 0), []);
     }
 
     public async Task<StudentProfileItem?> GetAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken)
@@ -178,6 +199,8 @@ public sealed class StudentDirectoryService(
         var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in filters)
         {
+            if ((string.Equals(key, "trackingStatus", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, "route", StringComparison.OrdinalIgnoreCase)) && string.IsNullOrWhiteSpace(value)) continue;
             if (!TextFilterColumns.ContainsKey(key))
                 throw new ArgumentException("Filtro de columna inválido.", nameof(filters));
             var query = value.Trim();

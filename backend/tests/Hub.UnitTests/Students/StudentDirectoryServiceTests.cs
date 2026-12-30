@@ -11,6 +11,21 @@ public sealed class StudentDirectoryServiceTests
 {
     private const string SessionEmail = "coord@example.test";
 
+    [Fact]
+    public async Task AlternativeDirectoryDoesNotPretendToSupportRouteFiltering()
+    {
+        var student = new StudentReference(Guid.NewGuid(), "deal", "contact");
+        var data = CreateData(student);
+        data.States["deal"] = "Activo";
+        var service = CreateService(data);
+        var actor = data.ActorId(UserRole.SuperAdmin);
+        var page = await service.ListAsync(actor, UserRole.SuperAdmin, "Activo", 1, null, null, null, default);
+        Assert.True(page.DataStatus!.RouteOptionsPartial);
+        Assert.Equal("unavailable", Assert.Single(page.Items).CurrentRoute!.Status);
+        await Assert.ThrowsAsync<StudentCacheUnavailableException>(() => service.ListAsync(actor, UserRole.SuperAdmin,
+            "Activo", 1, new Dictionary<string, string> { ["route"] = "none" }, null, null, default));
+    }
+
     [Theory]
     [InlineData(UserRole.SuperAdmin)]
     [InlineData(UserRole.Coordination)]
