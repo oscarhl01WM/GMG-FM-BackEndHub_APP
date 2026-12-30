@@ -11,7 +11,6 @@ using Hub.UnitTests.Authorization;
 using Hub.UnitTests.Students;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace Hub.UnitTests.Reports;
@@ -27,17 +26,7 @@ public sealed class ActivityTrackingReportControllerTests
             new ReportAuthorization(fixture.Service, new BusinessBatchAuthorizationService(fixture.Service)), new Query(), new References());
         var context = new DefaultHttpContext();
         context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actor.Id.ToString())], "test"));
-        return (new ActivityTrackingReportController(service, Options.Create(new ActivityTrackingReportOptions { Enabled = true })) { ControllerContext = new ControllerContext { HttpContext = context } }, actor.Id);
-    }
-
-    [Fact]
-    public async Task ReportIsDisabledByDefaultEvenForAnAuthenticatedActor()
-    {
-        var (original, _) = Create();
-        var disabled = new ActivityTrackingReportController(null!, Options.Create(new ActivityTrackingReportOptions()))
-            { ControllerContext = original.ControllerContext };
-        var result = Assert.IsType<ObjectResult>(await disabled.Get(1, 25, default));
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, result.StatusCode);
+        return (new ActivityTrackingReportController(service) { ControllerContext = new ControllerContext { HttpContext = context } }, actor.Id);
     }
 
     [Theory]

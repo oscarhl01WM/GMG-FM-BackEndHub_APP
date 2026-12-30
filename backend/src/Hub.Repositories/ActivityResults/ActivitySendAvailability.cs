@@ -7,7 +7,7 @@ namespace Hub.Repositories.ActivityResults;
 
 /// <summary>Calcula la elegibilidad y la evidencia visible desde datos autorizados del servidor.</summary>
 public sealed class ActivitySendAvailability(HubDbContext db, ActivitySendPrincipalSourceResolver sources,
-    IActivitySendSafetyPolicy safety, ISyncCapabilityStateReader capability) : IActivitySendAvailability
+    ISyncCapabilityStateReader capability) : IActivitySendAvailability
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -53,7 +53,7 @@ public sealed class ActivitySendAvailability(HubDbContext db, ActivitySendPrinci
             status = "failed_not_applied";
             failure = FailureCode(latest.FailureCode);
         }
-        if (assignment.Status != 0 || !safety.Enabled || !safety.HistoryVerified)
+        if (assignment.Status != 0)
             return new(false, status, failure);
         var state = await capability.ReadLockedAsync(token);
         return new(state is SyncCapabilityState.ClosedWithoutConfirmations or SyncCapabilityState.SendingEnabled or SyncCapabilityState.ConfirmationsImported,

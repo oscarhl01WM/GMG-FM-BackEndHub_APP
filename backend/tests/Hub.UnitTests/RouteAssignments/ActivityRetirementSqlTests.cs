@@ -37,6 +37,32 @@ public sealed class IsolatedRetirementSqlFactAttribute : FactAttribute
 public sealed class ActivityRetirementSqlTests
 {
     [IsolatedRetirementSqlFact]
+    public async Task ValidActivityCanBeSentWithoutManualConfiguration()
+    {
+        var fixture = await SeedAsync("select");
+        await ConfigureResultAsync(fixture);
+        await using var db = CreateDb();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var availability = new ActivitySendAvailability(db, new ActivitySendPrincipalSourceResolver(db), new ClosedSendCapability());
+        var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
+        Assert.True((await availability.EvaluateAsync(fixture.AssignmentId, values, default)).CanRequestSend);
+        await db.ActivityAssignments.Where(x => x.Id == fixture.AssignmentId).ExecuteUpdateAsync(x => x.SetProperty(y => y.Status, 1));
+        Assert.False((await availability.EvaluateAsync(fixture.AssignmentId, values, default)).CanRequestSend);
+        await transaction.RollbackAsync();
+    }
+
+    [IsolatedRetirementSqlFact]
+    public async Task EvidenceCanBeReadWithoutManualHistoryFlag()
+    {
+        var fixture = await SeedAsync();
+        await using var db = CreateDb();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        var evidence = await new SyncEvidenceReader(db, new ClosedSendCapability()).ReadAsync(fixture.AssignmentId, default);
+        Assert.Equal(SyncEvidenceStatus.AuthoritativeAbsent, evidence.Status);
+        await transaction.RollbackAsync();
+    }
+
+    [IsolatedRetirementSqlFact]
     public async Task CompleteResultWithoutPrincipalMappingCannotBeSent()
     {
         var fixture = await SeedAsync();
@@ -44,7 +70,7 @@ public sealed class ActivityRetirementSqlTests
         await using var db = CreateDb();
         await using var transaction = await db.Database.BeginTransactionAsync();
         var availability = new ActivitySendAvailability(db, new ActivitySendPrincipalSourceResolver(db),
-            new EnabledSendSafety(), new ClosedSendCapability());
+            new ClosedSendCapability());
         var values = new ActivityResultValues(JsonSerializer.SerializeToElement(85), [], []);
         var result = await availability.EvaluateAsync(fixture.AssignmentId, values, default);
         Assert.False(result.CanRequestSend);
@@ -503,7 +529,7 @@ public sealed class ActivityRetirementSqlTests
         return new HubDbContext(options.Options);
     }
 
-    private static async Task<Fixture> SeedAsync()
+    private static async Task<Fixture> SeedAsync(string propertyType = "text")
     {
         await using var db = CreateDb();
         var actor = Guid.NewGuid(); var student = Guid.NewGuid(); var type = Guid.NewGuid(); var activity = Guid.NewGuid();
@@ -512,7 +538,7 @@ public sealed class ActivityRetirementSqlTests
         db.Accounts.Add(new UserAccount { Id = actor, Email = $"{actor:N}@example.invalid", Role = UserRole.SuperAdmin,
             Status = UserAccountStatus.Active, PasswordHash = "synthetic", CreatedAtUtc = now });
         db.Students.Add(new StudentRecord(student, $"deal-{student:N}", $"contact-{student:N}"));
-        db.ActivityTypes.Add(new ActivityType(type, $"tipo-{type:N}", $"tipo-{type:N}", "text"));
+        db.ActivityTypes.Add(new ActivityType(type, $"tipo-{type:N}", $"tipo-{type:N}", propertyType));
         db.CatalogActivities.Add(new CatalogActivity(activity, type, $"value-{activity:N}", "Actividad sintética", true, "[]", """[{"kind":"attendance","minimum":null}]""", actor, now));
         db.Routes.Add(new Route(route, actor, now));
         db.RouteVersions.Add(new RouteVersion(version, route, 1, "Ruta sintética", true, null, actor, now));
@@ -539,11 +565,6 @@ public sealed class ActivityRetirementSqlTests
     {
         public Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken cancellationToken) =>
             Task.FromResult(SyncEvidenceReadResult.AuthoritativeAbsent());
-    }
-    private sealed class EnabledSendSafety : IActivitySendSafetyPolicy
-    {
-        public bool Enabled => true;
-        public bool HistoryVerified => true;
     }
     private sealed class ClosedSendCapability : ISyncCapabilityStateReader
     {
