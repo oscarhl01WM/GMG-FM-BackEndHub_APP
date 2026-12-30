@@ -226,6 +226,154 @@ public sealed class StudentCacheServiceTests
         Assert.Equal(("owner-lookup", accountId.ToString("D")), Assert.Single(store.Enqueued));
     }
 
+    [Theory]
+    [InlineData(StudentCacheReadScope.Profile)]
+    [InlineData(StudentCacheReadScope.Directory)]
+    [InlineData(StudentCacheReadScope.Authorization)]
+    [InlineData(StudentCacheReadScope.ActiveDirectory)]
+    [InlineData(StudentCacheReadScope.Contact)]
+    public async Task ExistingScopesDoNotRequirePeriodCoverage(StudentCacheReadScope scope)
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        var profile = Available(id, Now);
+        profile.State = "Activo";
+        store.Profiles[id] = profile;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, scope);
+        Assert.False(result.Pending);
+        Assert.Single(result.Profiles);
+        Assert.Empty(store.Enqueued);
+    }
+
+    [Fact]
+    public async Task ReportScopeRequestsPeriodCoverageForOldProfile()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        store.Profiles[id] = Available(id, Now);
+        store.Profiles[id].State = "Activo";
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.True(result.Pending);
+        Assert.Empty(result.Profiles);
+        Assert.Contains(("student", id.ToString("D")), store.Enqueued);
+    }
+
+    [Fact]
+    public async Task ReportScopeAcceptsConfirmedEmptyPeriod()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        store.Profiles[id] = Available(id, Now);
+        store.Profiles[id].State = "Activo";
+        store.Profiles[id].PeriodRead = true;
+        store.Profiles[id].PeriodFetchedAtUtc = Now;
+        store.Profiles[id].Period = null;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.False(result.Pending);
+        Assert.Single(result.Profiles);
+    }
+
+    [Fact]
+    public async Task ReportDoesNotTreatUnknownPipelineAsAConfirmedExclusion()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        store.Profiles[id] = Available(id, Now);
+        store.Profiles[id].Archived = false;
+        store.Profiles[id].Pipeline = null;
+        store.Profiles[id].DealState = StudentCacheComponentState.Excluded;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.True(result.Pending);
+        Assert.Empty(result.Profiles);
+    }
+
+    [Fact]
+    public async Task ReportDoesNotTreatUnknownStateAsAnInactiveBusiness()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        store.Profiles[id] = Available(id, Now);
+        store.Profiles[id].State = null;
+        store.Profiles[id].PeriodRead = true;
+        store.Profiles[id].PeriodFetchedAtUtc = Now;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.True(result.Pending);
+        Assert.Empty(result.Profiles);
+    }
+
+    [Fact]
+    public async Task ReportFirstLoadQueuesCacheWithoutReturningFigures()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.True(result.Pending);
+        Assert.Empty(result.Profiles);
+        Assert.Contains(("student", id.ToString("D")), store.Enqueued);
+    }
+
+    [Fact]
+    public async Task ReportSignalsPartialWhenPeriodCoverageFailsForOneBusiness()
+    {
+        var good = Guid.NewGuid();
+        var missing = Guid.NewGuid();
+        var store = new Store();
+        store.Profiles[good] = Available(good, Now);
+        store.Profiles[good].State = "Activo";
+        store.Profiles[good].PeriodRead = true;
+        store.Profiles[good].PeriodFetchedAtUtc = Now;
+        store.Profiles[missing] = Available(missing, Now);
+        store.Profiles[missing].State = "Activo";
+        var failed = new StudentCacheRefreshRequest(Guid.NewGuid(), "student", missing.ToString("D"), Now.AddMinutes(-1));
+        failed.Finish(false, true, Now);
+        store.Work[("student", missing.ToString("D"))] = failed;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([good, missing], default, StudentCacheReadScope.Report);
+        Assert.False(result.Pending);
+        Assert.True(result.Partial);
+        Assert.Single(result.Profiles);
+    }
+
+    [Fact]
+    public async Task ReportUsesPeriodSuccessTimeForOutageWarning()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        var profile = Available(id, Now);
+        profile.State = "Activo";
+        profile.PeriodRead = true;
+        profile.PeriodFetchedAtUtc = Now.AddHours(-25);
+        profile.PeriodLastFailureAtUtc = Now.AddMinutes(-1);
+        profile.PeriodFailureCategory = "unavailable";
+        store.Profiles[id] = profile;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.Equal(Now.AddHours(-25), result.OldestAffectedAtUtc);
+    }
+
+    [Fact]
+    public async Task ReportMarksInvalidLatestPeriodReadingAsPartial()
+    {
+        var id = Guid.NewGuid();
+        var store = new Store();
+        var profile = Available(id, Now);
+        profile.State = "Activo";
+        profile.PeriodRead = true;
+        profile.PeriodFetchedAtUtc = Now.AddHours(-1);
+        profile.PeriodLastFailureAtUtc = Now;
+        profile.PeriodFailureCategory = "invalid_response";
+        store.Profiles[id] = profile;
+        var result = await new StudentCacheService(store, TimeProviderFor(Now), TimeSpan.FromHours(8), 50)
+            .ReadAsync([id], default, StudentCacheReadScope.Report);
+        Assert.True(result.Partial);
+    }
+
     private static StudentCrmCacheRecord Available(Guid id, DateTimeOffset at) => new(id, 0, "contact")
     {
         DealState = StudentCacheComponentState.Available, ContactState = StudentCacheComponentState.Available,

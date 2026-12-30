@@ -11,7 +11,7 @@ public sealed record StudentOwner(string Id, string? Name, string? Email);
 
 public sealed record StudentContactProjection(string? FirstName, string? LastName, string? Identification, string? Email, string? Phone);
 public sealed record StudentDealProjection(string? State, string? Pipeline, string? TechnicalSpecialty,
-    string? Specialty, string? CoordinatorId, bool Archived);
+    string? Specialty, string? CoordinatorId, bool Archived, string? Period = null, bool PeriodRead = false);
 public sealed record StudentCrmBatch<T>(IReadOnlyDictionary<string, T> Values, IReadOnlySet<string> UnresolvedIds);
 public sealed record StudentCrmOwnerProjection(string Id, string? Name, string? Email, bool? Active);
 public sealed record StudentCrmOwnerLookupResult(OwnerLookupOutcome Outcome, StudentCrmOwnerProjection? Owner);

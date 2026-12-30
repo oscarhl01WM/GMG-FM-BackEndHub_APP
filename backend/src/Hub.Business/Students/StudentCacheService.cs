@@ -6,7 +6,7 @@ public sealed record StudentCacheReadResult(IReadOnlyDictionary<Guid, StudentCrm
     bool Pending, bool Partial, bool Unavailable, DateTimeOffset? OldestAffectedAtUtc,
     IReadOnlyDictionary<string, StudentCrmOwnerCacheRecord> Owners);
 public enum StudentCacheLoadState { Available, Pending, Unavailable }
-public enum StudentCacheReadScope { Profile, Directory, Authorization, ActiveDirectory, Contact }
+public enum StudentCacheReadScope { Profile, Directory, Authorization, ActiveDirectory, Contact, Report }
 public sealed record StudentCacheOwnerResult(StudentCacheLoadState State, StudentCrmOwnerCacheRecord? Owner,
     DateTimeOffset? OldestAffectedAtUtc);
 
@@ -113,12 +113,17 @@ public sealed class StudentCacheService
             usedData.Add(new(profile.DealFetchedAtUtc, profile.DealLastFailureAtUtc, profile.DealFailureCategory));
             if (NeedsContact(profile, scope))
                 usedData.Add(new(profile.ContactFetchedAtUtc, profile.ContactLastFailureAtUtc, profile.ContactFailureCategory));
+            if (NeedsPeriod(profile, scope))
+                usedData.Add(new(profile.PeriodFetchedAtUtc, profile.PeriodLastFailureAtUtc, profile.PeriodFailureCategory));
             var staleDeal = StudentCacheFreshness.NeedsRefresh(profile.DealFetchedAtUtc, now, interval);
             var staleContact = NeedsContact(profile, scope) &&
                 StudentCacheFreshness.NeedsRefresh(profile.ContactFetchedAtUtc, now, interval);
-            var recentFailure = new[] { profile.DealLastFailureAtUtc, NeedsContact(profile, scope) ? profile.ContactLastFailureAtUtc : null }
+            var stalePeriod = NeedsPeriod(profile, scope) &&
+                StudentCacheFreshness.NeedsRefresh(profile.PeriodFetchedAtUtc, now, interval);
+            var recentFailure = new[] { profile.DealLastFailureAtUtc, NeedsContact(profile, scope) ? profile.ContactLastFailureAtUtc : null,
+                NeedsPeriod(profile, scope) ? profile.PeriodLastFailureAtUtc : null }
                 .Any(failure => failure is { } at && at <= now && now - at < FailureBackoff);
-            if ((staleDeal || staleContact) && !recentFailure) refresh.Add(id);
+            if ((staleDeal || staleContact || stalePeriod) && !recentFailure) refresh.Add(id);
         }
         if (missing.Length == 0 && (missingOwners.Count > 0 || refresh.Count > 0))
         {
@@ -140,7 +145,10 @@ public sealed class StudentCacheService
             foreach (var id in refresh) await SignalAsync(id, now, cancellationToken);
         var hasUsableData = available.Values.Any(profile => profile.DealState == StudentCacheComponentState.Available &&
             (scope != StudentCacheReadScope.Directory || IsListedState(profile.State)));
-        return new(available, pending, !pending && failed && hasUsableData, !pending && failed && !hasUsableData,
+        var incompletePeriod = available.Values.Any(profile => NeedsPeriod(profile, scope) &&
+            profile.PeriodLastFailureAtUtc is { } failure && profile.PeriodFetchedAtUtc is { } fetched && failure > fetched &&
+            profile.PeriodFailureCategory == "invalid_response");
+        return new(available, pending, !pending && (failed || incompletePeriod) && hasUsableData, !pending && failed && !hasUsableData,
             StudentCacheFreshness.OldestAffected(usedData, now), owners);
     }
 
@@ -190,9 +198,16 @@ public sealed class StudentCacheService
 
     private static bool Usable(StudentCrmCacheRecord profile, StudentCacheReadScope scope) =>
         profile.DealFetchedAtUtc is not null &&
-        (profile.DealState == StudentCacheComponentState.Excluded ||
-         (profile.DealState == StudentCacheComponentState.Available && (!NeedsContact(profile, scope) ||
+        ((profile.DealState == StudentCacheComponentState.Excluded &&
+          (scope != StudentCacheReadScope.Report || profile.Archived != false || !string.IsNullOrWhiteSpace(profile.Pipeline))) ||
+         (profile.DealState == StudentCacheComponentState.Available &&
+          (scope != StudentCacheReadScope.Report || IsListedState(profile.State)) &&
+          (!NeedsPeriod(profile, scope) || (profile.PeriodRead && profile.PeriodFetchedAtUtc is not null)) &&
+          (!NeedsContact(profile, scope) ||
              (profile.ContactState == StudentCacheComponentState.Available && profile.ContactFetchedAtUtc is not null))));
+
+    private static bool NeedsPeriod(StudentCrmCacheRecord profile, StudentCacheReadScope scope) =>
+        scope == StudentCacheReadScope.Report && profile.DealState == StudentCacheComponentState.Available && profile.State == "Activo";
 
     private static bool NeedsContact(StudentCrmCacheRecord profile, StudentCacheReadScope scope) =>
         profile.DealState == StudentCacheComponentState.Available && scope != StudentCacheReadScope.Authorization &&
@@ -200,6 +215,7 @@ public sealed class StudentCacheService
         {
             StudentCacheReadScope.Directory => IsListedState(profile.State),
             StudentCacheReadScope.ActiveDirectory => profile.State == "Activo",
+            StudentCacheReadScope.Report => false,
             _ => true
         });
 
@@ -209,6 +225,7 @@ public sealed class StudentCacheService
             StudentCacheReadScope.Directory => IsListedState(profile.State),
             StudentCacheReadScope.ActiveDirectory => profile.State == "Activo",
             StudentCacheReadScope.Contact => false,
+            StudentCacheReadScope.Report => profile.State == "Activo",
             _ => true
         });
 

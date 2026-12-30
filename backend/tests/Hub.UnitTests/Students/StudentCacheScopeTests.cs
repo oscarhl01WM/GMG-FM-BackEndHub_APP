@@ -25,6 +25,17 @@ public sealed class StudentCacheScopeTests
     }
 
     [Fact]
+    public void ReportCacheReaderDoesNotDependOnDirectCrmReaders()
+    {
+        var parameters = Assert.Single(typeof(StudentCacheService).GetConstructors()).GetParameters()
+            .Select(parameter => parameter.ParameterType).ToArray();
+        Assert.DoesNotContain(typeof(IStudentCrmBatchReader), parameters);
+        Assert.DoesNotContain(typeof(IStudentCrmOwnerReader), parameters);
+        Assert.DoesNotContain(typeof(IStudentProfileReader), parameters);
+        Assert.DoesNotContain(typeof(IStudentStateReader), parameters);
+    }
+
+    [Fact]
     public void MetadataClientDoesNotUseStudentCacheAndDirectReadRequiresSuperAdmin()
     {
         Assert.True(typeof(IActivityTypePropertyReader).IsAssignableFrom(typeof(HubSpotPropertyClient)));

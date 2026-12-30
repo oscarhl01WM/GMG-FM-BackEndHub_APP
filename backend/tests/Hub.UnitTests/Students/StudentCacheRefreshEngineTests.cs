@@ -71,9 +71,44 @@ public sealed class StudentCacheRefreshEngineTests
         Assert.Null(read.OldestAffectedAtUtc);
     }
 
+    [Theory]
+    [InlineData("2026-2027")]
+    [InlineData(null)]
+    public async Task SuccessfulDealRefreshRecordsPeriodCoverage(string? period)
+    {
+        var target = new StudentReference(Guid.NewGuid(), "deal-a", "contact", 0);
+        var store = new Store();
+        var source = new Source { Period = period };
+        var result = await new StudentCacheRefreshEngine(store, source, source, TimeProvider.System, "pipeline")
+            .RefreshAsync([target], new(Guid.NewGuid(), 1, DateTimeOffset.UtcNow.AddMinutes(1)), default);
+        Assert.Equal(1, result.Succeeded);
+        Assert.True(store.Profiles[target.Id].PeriodRead);
+        Assert.Equal(period, store.Profiles[target.Id].Period);
+    }
+
+    [Fact]
+    public async Task FailedDealRefreshPreservesPeriodAndItsSuccessTime()
+    {
+        var target = new StudentReference(Guid.NewGuid(), "deal-a", "contact", 0);
+        var previous = DateTimeOffset.UtcNow.AddDays(-2);
+        var store = new Store();
+        store.Profiles[target.Id] = new(target.Id, 0, "contact")
+        { Period = "2026", PeriodRead = true, State = "Activo", Pipeline = "pipeline",
+          DealFetchedAtUtc = previous, DealState = StudentCacheComponentState.Available };
+        var source = new Source { FailDeals = true };
+        var result = await new StudentCacheRefreshEngine(store, source, source, TimeProvider.System, "pipeline")
+            .RefreshAsync([target], new(Guid.NewGuid(), 1, DateTimeOffset.UtcNow.AddMinutes(1)), default);
+        Assert.Equal(1, result.Failed);
+        Assert.True(store.Profiles[target.Id].PeriodRead);
+        Assert.Equal("2026", store.Profiles[target.Id].Period);
+        Assert.Equal(previous, store.Profiles[target.Id].DealFetchedAtUtc);
+    }
+
     internal sealed class Source : IStudentCrmBatchReader, IStudentCrmOwnerReader
     {
         public bool FailContacts { get; set; }
+        public bool FailDeals { get; set; }
+        public string? Period { get; set; }
         public bool ArchivedDeal { get; set; }
         public string FailureCategory { get; set; } = "unavailable";
         public int ContactReadCalls { get; private set; }
@@ -87,8 +122,11 @@ public sealed class StudentCacheRefreshEngineTests
             if (FailContacts) throw StudentCrmFailure.Create(FailureCategory);
             return Task.FromResult(new StudentCrmBatch<StudentContactProjection>(ids.ToDictionary(x => x, _ => new StudentContactProjection("Nombre", null, null, null, null)), new HashSet<string>()));
         }
-        public Task<StudentCrmBatch<StudentDealProjection>> ReadCacheDealsAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
-            Task.FromResult(new StudentCrmBatch<StudentDealProjection>(ids.ToDictionary(x => x, x => new StudentDealProjection("Activo", "pipeline", null, x, null, ArchivedDeal)), new HashSet<string>()));
+        public Task<StudentCrmBatch<StudentDealProjection>> ReadCacheDealsAsync(IReadOnlyList<string> ids, CancellationToken ct)
+        {
+            if (FailDeals) throw StudentCrmFailure.Create(FailureCategory);
+            return Task.FromResult(new StudentCrmBatch<StudentDealProjection>(ids.ToDictionary(x => x, x => new StudentDealProjection("Activo", "pipeline", null, x, null, ArchivedDeal, Period, true)), new HashSet<string>()));
+        }
         public Task<StudentContactProjection> ReadCacheContactAsync(string id, CancellationToken ct) => throw new NotImplementedException();
         public Task<StudentDealProjection?> ReadCacheDealAsync(string id, CancellationToken ct) => throw new NotImplementedException();
         public Task<StudentCrmOwnerLookupResult> FindCacheOwnerByEmailAsync(string email, CancellationToken ct) => throw new NotImplementedException();

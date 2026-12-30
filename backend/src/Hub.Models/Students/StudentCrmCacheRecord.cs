@@ -30,6 +30,11 @@ public sealed class StudentCrmCacheRecord
     public string? TechnicalSpecialty { get; set; }
     public string? Specialty { get; set; }
     public string? CoordinatorId { get; set; }
+    public string? Period { get; set; }
+    public bool PeriodRead { get; set; }
+    public DateTimeOffset? PeriodFetchedAtUtc { get; set; }
+    public DateTimeOffset? PeriodLastFailureAtUtc { get; set; }
+    public string? PeriodFailureCategory { get; set; }
     public bool? Archived { get; set; }
     public DateTimeOffset? DealFetchedAtUtc { get; set; }
     public DateTimeOffset? ContactFetchedAtUtc { get; set; }
@@ -57,6 +62,11 @@ public sealed class StudentCrmCacheRecord
             (ContactFetchedAtUtc is null || ContactFetchedAtUtc < contact ||
              (ContactFetchedAtUtc == contact && (ContactState != previous.ContactState || FirstName != previous.FirstName ||
               LastName != previous.LastName || Identification != previous.Identification || Email != previous.Email || Phone != previous.Phone))))
+            return false;
+        if (previous.PeriodRead && !PeriodRead) return false;
+        if (previous.PeriodFetchedAtUtc is { } period &&
+            (PeriodFetchedAtUtc is null || PeriodFetchedAtUtc < period ||
+             (PeriodFetchedAtUtc == period && (PeriodRead != previous.PeriodRead || Period != previous.Period))))
             return false;
         if (previous.DealFetchedAtUtc is { } deal &&
             (DealFetchedAtUtc is null || DealFetchedAtUtc < deal ||

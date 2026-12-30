@@ -43,3 +43,8 @@ El proveedor de evidencia exige `HistoryVerified = true` para todos los estados,
 El proveedor de evidencia exige `HistoryVerified = true` para todos los estados, incluido `State = 1`: la creación del singleton no confirma que el historial esté vacío. Si falta la verificación, los resultados y su edición fallan cerrados hasta revisar el historial. El lector antiguo, sin acceso a evidencia, tampoco declara ausencia. Si no se puede verificar la propiedad principal de una asignación, el envío no se ofrece.
 
 Aplicar en orden los scripts de base de datos `020-seg01-inicializacion-capacidad.sql` y `021-seg-04-envios.sql` antes de iniciar esta versión. Ya se aplicaron en la base local `HubFM` en `.\SQLEXPRESS`; otros ambientes siguen el procedimiento de TI. Para detener solicitudes nuevas y el procesamiento en cola, desactivar `Enabled` de manera coordinada en todas las instancias; conservar la verificación de historial mientras existan evidencias. La configuración entre instancias no cambia de manera atómica: una operación que ya se esté aceptando o despachando puede terminar. Un resultado incierto conserva sus barreras hasta su conciliación. Las pruebas unitarias no sustituyen las carreras SQL, las pruebas de ambiente o la validación de escritura real.
+
+
+### REP-02 en desarrollo local
+
+El script 022-rep-02-cache-periodo.sql se aplicó en la base local HubFM de .\SQLEXPRESS. ActivityTrackingReport:Enabled está activado en User Secrets para este usuario de Development; el valor predeterminado sigue deshabilitado. La API local se recompiló y reinició con el perfil Hub.Api; la aplicación HTTPS también se reinició. El uso de datos reales y las conexiones institucionales requieren completar HUB-01-D02 y las validaciones pendientes.
