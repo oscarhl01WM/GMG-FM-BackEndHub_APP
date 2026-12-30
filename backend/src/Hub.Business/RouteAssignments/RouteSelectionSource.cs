@@ -1,4 +1,5 @@
 using Hub.Business.Authorization;
+using Hub.Business.Search;
 using Hub.Business.Students;
 using Hub.Models.Students;
 
@@ -94,7 +95,7 @@ public sealed class RouteSelectionSource(IStudentDirectoryRepository students, S
             studentId, BusinessLifecycleState.Unknown, null, null, "Student"), token)).Allowed;
 
     private static bool SearchMatches(string? search, params string?[] values) => string.IsNullOrWhiteSpace(search) ||
-        values.Any(x => x?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) == true);
+        values.Any(x => TextSearch.Contains(x, search));
     private static bool EqualsFilter(string? filter, string? value) => string.IsNullOrWhiteSpace(filter) ||
         string.Equals(filter.Trim(), value?.Trim(), StringComparison.OrdinalIgnoreCase);
     private static string? First(params string?[] values) => values.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x))?.Trim();

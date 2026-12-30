@@ -12,6 +12,22 @@ namespace Hub.UnitTests.RouteAssignments;
 public sealed class RouteSelectionSourceTests
 {
     [Fact]
+    public async Task SearchMatchesNamesWithoutAccentsAndPreservesEnye()
+    {
+        var fake = new Fixture();
+        var source = fake.Source();
+        var profile = fake.Cache.Store.Profiles[fake.Active[0].Id];
+        profile.FirstName = "María";
+        profile.LastName = "Muñoz";
+        var match = await source.FindAllFilteredAsync(fake.Actor.Id, new("MARIA MUÑOZ", null, null), default);
+        Assert.Equal(fake.Active[0].Id, Assert.Single(match));
+        var page = await source.FindPageAsync(fake.Actor.Id, new("maria muñoz", null, null), 1, default);
+        Assert.Equal(fake.Active[0].Id, Assert.Single(page.Items).StudentId);
+        Assert.Equal(1, page.Total);
+        Assert.Empty(await source.FindAllFilteredAsync(fake.Actor.Id, new("MUNOZ", null, null), default));
+    }
+
+    [Fact]
     public async Task ResolvesEveryActiveMatchWithCombinedRealDirectoryValues()
     {
         var fake = new Fixture();

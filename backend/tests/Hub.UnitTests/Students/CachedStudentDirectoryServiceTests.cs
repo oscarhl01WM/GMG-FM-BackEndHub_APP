@@ -9,6 +9,27 @@ namespace Hub.UnitTests.Students;
 public sealed class CachedStudentDirectoryServiceTests
 {
     [Fact]
+    public async Task TextFiltersIgnoreAccentsWithoutConflatingEnye()
+    {
+        var reference = new StudentReference(Guid.NewGuid(), "deal", "contact");
+        var data = new StudentDirectoryServiceTests.FakeData([reference]);
+        var store = new StudentCacheServiceTests.Store();
+        var now = DateTimeOffset.UtcNow;
+        store.Profiles[reference.Id] = new(reference.Id, 0, "contact")
+        { FirstName = "María", LastName = "Muñoz", State = "Activo", Specialty = "Informática",
+          ContactState = StudentCacheComponentState.Available, DealState = StudentCacheComponentState.Available,
+          ContactFetchedAtUtc = now, DealFetchedAtUtc = now };
+        var service = Create(data, store);
+        var actor = data.ActorId(UserRole.SuperAdmin);
+        var matched = await service.ListAsync(actor, UserRole.SuperAdmin, "Activo", 1,
+            new Dictionary<string, string> { ["name"] = "MARIA MUÑOZ", ["specialty"] = "informatica" }, null, null, default);
+        Assert.Equal(reference.Id, Assert.Single(matched.Items).Id);
+        var differentLetter = await service.ListAsync(actor, UserRole.SuperAdmin, "Activo", 1,
+            new Dictionary<string, string> { ["name"] = "munoz" }, null, null, default);
+        Assert.Empty(differentLetter.Items);
+    }
+
+    [Fact]
     public async Task DirectoryAndProfileReadAuthorizedCacheWithoutDirectCrmReads()
     {
         var reference = new StudentReference(Guid.NewGuid(), "deal", "contact");

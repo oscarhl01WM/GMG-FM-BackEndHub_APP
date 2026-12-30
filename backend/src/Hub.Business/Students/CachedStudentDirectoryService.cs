@@ -1,4 +1,5 @@
 using Hub.Business.Authorization;
+using Hub.Business.Search;
 using Hub.Models.Enums;
 using Hub.Models.Students;
 
@@ -79,7 +80,7 @@ public sealed class CachedStudentDirectoryService(
         else if (requested is not null)
             matching = matching.Where(entry => string.Equals(entry.CoordinationLabel, requested, StringComparison.OrdinalIgnoreCase));
         if (normalized.Count > 0)
-            matching = matching.Where(entry => normalized.All(filter => Columns[filter.Key](entry.Item)?.Contains(filter.Value, StringComparison.OrdinalIgnoreCase) == true));
+            matching = matching.Where(entry => normalized.All(filter => TextSearch.Contains(Columns[filter.Key](entry.Item), filter.Value)));
         var filtered = matching.Select(entry => entry.Item).ToArray();
         var totalPages = (int)Math.Ceiling((double)filtered.Length / PageSize);
         var offset = (long)(page - 1) * PageSize;
