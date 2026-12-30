@@ -120,6 +120,23 @@ public sealed class StudentDirectoryServiceTests
     }
 
     [Fact]
+    public async Task TextFiltersMatchWithOrWithoutAccents()
+    {
+        var student = new StudentReference(Guid.NewGuid(), "deal-a", "contact-a");
+        var data = CreateData(student);
+        data.States["deal-a"] = "Activo";
+        data.Profiles["deal-a"] = Profile("María", "Muñoz", "Coordinación", "owner-a");
+        var service = CreateService(data);
+        var actor = data.ActorId(UserRole.SuperAdmin);
+        var match = await service.ListAsync(actor, UserRole.SuperAdmin, "Activo", 1,
+            new Dictionary<string, string> { ["name"] = "MARIA MUÑOZ" }, null, null, default);
+        Assert.Equal(student.Id, Assert.Single(match.Items).Id);
+        var differentLetter = await service.ListAsync(actor, UserRole.SuperAdmin, "Activo", 1,
+            new Dictionary<string, string> { ["name"] = "MUNOZ" }, null, null, default);
+        Assert.Empty(differentLetter.Items);
+    }
+
+    [Fact]
     public async Task RejectsFiltersForHiddenOrNonTextColumns()
     {
         var data = CreateData();

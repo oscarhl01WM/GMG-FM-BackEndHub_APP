@@ -1,5 +1,6 @@
 using System.Reflection;
 using Hub.Business.Authorization;
+using Hub.Business.Search;
 using Hub.Models.Enums;
 
 namespace Hub.Business.Students;
@@ -190,7 +191,7 @@ public sealed class StudentDirectoryService(
         filters.All(filter =>
         {
             var value = TextFilterColumns[filter.Key].GetValue(item) as string;
-            return value is not null && value.Contains(filter.Value, StringComparison.OrdinalIgnoreCase);
+            return TextSearch.Contains(value, filter.Value);
         });
 
     private static InvalidOperationException Unavailable() =>
