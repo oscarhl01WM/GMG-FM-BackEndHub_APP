@@ -128,7 +128,7 @@ public sealed class ActivityResultQuery(HubDbContext db, IEnumerable<IAssignment
         {
             if (!await sessions.IsValidAsync(actorId, token)) return new("session_invalid");
             await transaction.CommitAsync(token);
-            return new("ok", Evaluation: evaluation);
+            return new("ok", Evaluation: evaluation, ContentAlreadySynced: availability.ContentAlreadySynced);
         }
         var activityName = await db.CatalogActivities.AsNoTracking().Where(row => row.Id == assignment.ActivityId)
             .Select(row => row.Name).SingleAsync(token);

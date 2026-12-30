@@ -65,6 +65,7 @@ builder.Services.AddScoped<IActivityTrackingQuery, SqlActivityTrackingQuery>();
 builder.Services.AddScoped<IActivityTrackingResultsSource, SqlActivityTrackingResultsSource>();
 builder.Services.AddScoped<ICoordinationReferenceService, CoordinationReferenceService>();
 builder.Services.AddScoped<ActivityTrackingService>();
+builder.Services.AddScoped<IActivityTrackingBulkService, ActivityTrackingBulkService>();
 builder.Services.AddOptions<Hub.Api.Controllers.ActivityTrackingReportOptions>().Bind(builder.Configuration.GetSection("ActivityTrackingReport"));
 builder.Services.AddScoped<IActivityTrackingReportQuery, ActivityTrackingReportQuery>();
 builder.Services.AddScoped<ReportAuthorization>();
@@ -122,8 +123,10 @@ builder.Services.AddScoped<IActivitySendMappingApproval, ConfiguredActivitySendM
 builder.Services.AddScoped<IActivitySendRequestStore, ActivitySendRequestStore>();
 builder.Services.AddScoped<IActivitySendAvailability, ActivitySendAvailability>();
 builder.Services.AddScoped<SendRequestService>();
+builder.Services.AddScoped<IActivitySendRequestService>(services => services.GetRequiredService<SendRequestService>());
 builder.Services.AddScoped<IActivityResultRepository, ActivityResultRepository>();
 builder.Services.AddScoped<IActivityResultMutationAuthorizer, ActivityResultMutationAuthorizer>();
+builder.Services.AddScoped<IBulkActivityResultMutationAuthorizer, ActivityResultMutationAuthorizer>();
 builder.Services.AddScoped<GradeHistoryAuthorization>();
 builder.Services.AddScoped<IGradeHistoryQuery, GradeHistoryQuery>();
 builder.Services.AddScoped<IStudentActivityAssignmentQuery, StudentActivityAssignmentQuery>();

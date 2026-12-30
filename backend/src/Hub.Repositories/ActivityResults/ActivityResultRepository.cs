@@ -45,6 +45,10 @@ public sealed class ActivityResultRepository(HubDbContext db, ISyncEvidenceReade
             throw new InvalidOperationException("El resultado confirmado no está disponible.");
         var evaluation = ActivityResultEvaluationService.Evaluate(request.AssignmentId, configuration, previous, request.Values,
             evidence, request.CorrectionConfirmed);
+        // La comparación ocurre bajo el mismo bloqueo y después de validar permisos, versión y evidencia.
+        if (result is not null && request.SkipIfUnchanged && ActivityResultWriteGuards.ValuesMatch(previous, request.Values))
+            return new(result.Id, result.Version.ToString("D"), evaluation, previous, evidence.Evidence is not null,
+                evidence.Evidence?.ConfirmedAt, evidence.Evidence?.SentFieldIds ?? [], true);
         var json = JsonSerializer.Serialize(request.Values, JsonOptions);
         if (result is null)
         {

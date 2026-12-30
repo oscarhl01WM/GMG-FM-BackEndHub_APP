@@ -79,5 +79,28 @@ public sealed class ActivityTrackingResultsProjectionTests
         Assert.NotNull(projected);
         Assert.Equal("approved", projected.Evaluation.ActivityState.Value);
         Assert.Equal("Asistió", projected.Evaluation.Result.Display);
+        Assert.Equal("Segunda, Primera", projected.Fields[selection].Display);
+        Assert.Equal("permiso recibido", projected.Fields[local].Display);
+        Assert.Equal("missing", projected.Fields[missing].State);
+    }
+
+    [Theory]
+    [InlineData(0d, "0")]
+    [InlineData(-12.5d, "-12.5")]
+    [InlineData(123456.75d, "123456.75")]
+    public void ProjectsNumericSpecialFieldsWithoutHidingTheActivity(double number, string display)
+    {
+        var field = Guid.NewGuid();
+        var template = new ActivityTemplateView(1,
+            [new(field, "Cantidad", "number", false, true, "cantidad", null)], [], []);
+        var values = new ActivityResultValues(J(85), [], [new(field, J(number))]);
+
+        var projected = Project(new("minimumGrade", 70), template, values);
+
+        Assert.NotNull(projected);
+        Assert.Equal("approved", projected.Evaluation.ActivityState.Value);
+        Assert.Equal("85", projected.Evaluation.Result.Display);
+        Assert.Equal("available", projected.Fields[field].State);
+        Assert.Equal(display, projected.Fields[field].Display);
     }
 }

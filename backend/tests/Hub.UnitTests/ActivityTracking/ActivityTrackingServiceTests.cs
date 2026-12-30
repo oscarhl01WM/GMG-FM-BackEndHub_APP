@@ -412,10 +412,14 @@ public sealed class ActivityTrackingServiceTests
         var row = Assert.Single(filtered.Items);
         Assert.Equal(current.AssignmentId, row.AssignmentId);
         Assert.Equal("85", row.Result.Display);
-        Assert.Equal("unavailable", Assert.Single(row.SpecialFields.Items).State);
+        Assert.Equal("Permiso recibido", Assert.Single(row.SpecialFields.Items).Display);
         var previous = await service.ListAsync(actor, UserRole.SuperAdmin, new ActivityTrackingRequest
         { IncludeRetired = true, ActivityState = "failed", Result = "50" }, default);
         Assert.Equal(old.AssignmentId, Assert.Single(previous.Items).AssignmentId);
+        Assert.Equal("Anterior", Assert.Single(previous.Items[0].SpecialFields.Items).Display);
+        var byField = await service.ListAsync(actor, UserRole.SuperAdmin, new ActivityTrackingRequest
+        { IncludeRetired = true, SpecialFields = "permiso recibido" }, default);
+        Assert.Equal(current.AssignmentId, Assert.Single(byField.Items).AssignmentId);
     }
 
     private static ActivityTrackingService Create(StudentDirectoryServiceTests.FakeData data, StudentCacheServiceTests.Store cache, Query query,
