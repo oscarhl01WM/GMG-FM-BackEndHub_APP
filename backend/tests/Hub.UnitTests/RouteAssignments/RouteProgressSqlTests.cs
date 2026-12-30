@@ -105,6 +105,8 @@ public sealed partial class RouteProgressSqlTests
         Assert.Equal(new RouteProgressValue("available", 1, 3, 33.33m), previous[student].RouteProgress);
         Assert.Equal("green", previous[student].TrackingStatus);
         Assert.Equal("no_route", previous[noRoute].TrackingStatus);
+        Assert.Equal(new CurrentRouteValue("available", "Ruta sintética", versionId, 1), previous[student].CurrentRoute);
+        Assert.Equal(new CurrentRouteValue("no_route", null), previous[noRoute].CurrentRoute);
 
         await using var next = Database();
         var current = await Source(next, new SqlSyncCapabilityStateReader(next), new ValidSession()).ReadAsync(actor, [student], default);
@@ -134,6 +136,7 @@ public sealed partial class RouteProgressSqlTests
         var unavailable = await Source(unknown, new UnknownGuard(), new ValidSession()).ReadAsync(actor, [student, noRoute], default);
         Assert.Equal("unavailable", unavailable[student].RouteProgress.Status);
         Assert.Equal("no_route", unavailable[noRoute].TrackingStatus);
+        Assert.Equal(new CurrentRouteValue("available", "Ruta sintética", versionId, 1), unavailable[student].CurrentRoute);
         await using var denied = Database();
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             Source(denied, new SqlSyncCapabilityStateReader(denied), new InvalidSession()).ReadAsync(actor, [student], default));

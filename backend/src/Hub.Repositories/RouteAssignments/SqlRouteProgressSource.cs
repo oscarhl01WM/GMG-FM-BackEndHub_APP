@@ -51,6 +51,8 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
                 .ToArrayAsync(cancellationToken);
             var versionIds = routes.Select(route => route.RouteVersionId).Distinct().ToArray();
             var routeIds = routes.Select(route => route.Id).ToArray();
+            var routeVersions = await db.RouteVersions.AsNoTracking().Where(version => versionIds.Contains(version.Id))
+                .ToDictionaryAsync(version => version.Id, version => new { version.Name, version.VersionNumber }, cancellationToken);
             var concrete = await db.RouteVersionActivities.AsNoTracking().Where(unit => versionIds.Contains(unit.RouteVersionId))
                 .Select(unit => new { unit.Id, unit.RouteVersionId, unit.ActivityId }).ToArrayAsync(cancellationToken);
             var requirements = await db.RouteVersionRequirements.AsNoTracking().Where(unit => versionIds.Contains(unit.RouteVersionId))
@@ -96,7 +98,8 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
                 var studentRoutes = routes.Where(route => route.StudentId == studentId).ToArray();
                 if (studentRoutes.Length == 0)
                 {
-                    output[studentId] = RouteProgressCalculator.Calculate(new("no_route", []));
+                    output[studentId] = RouteProgressCalculator.Calculate(new("no_route", [])) with
+                    { CurrentRoute = new("no_route", null) };
                     continue;
                 }
                 if (studentRoutes.Length != 1)
@@ -105,13 +108,17 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
                     continue;
                 }
                 var route = studentRoutes[0];
+                var currentRoute = routeVersions.TryGetValue(route.RouteVersionId, out var routeVersion) &&
+                    !string.IsNullOrWhiteSpace(routeVersion.Name) && routeVersion.VersionNumber > 0
+                    ? new CurrentRouteValue("available", routeVersion.Name.Trim(), route.RouteVersionId, routeVersion.VersionNumber)
+                    : new CurrentRouteValue("unavailable", null);
                 var routeConcrete = concrete.Where(unit => unit.RouteVersionId == route.RouteVersionId).ToArray();
                 var definitions = routeConcrete.Select(unit => new RouteProgressUnitDefinition(unit.Id, unit.ActivityId, null))
                     .Concat(requirements.Where(unit => unit.RouteVersionId == route.RouteVersionId)
                         .Select(unit => new RouteProgressUnitDefinition(unit.Id, null, unit.ActivityTypeId))).ToArray();
                 if (routeConcrete.Select(unit => unit.ActivityId).Distinct().Count() != routeConcrete.Length)
                 {
-                    output[studentId] = Missing();
+                    output[studentId] = Missing() with { CurrentRoute = currentRoute };
                     continue;
                 }
                 var routeLinks = new List<RouteProgressLink>();
@@ -129,7 +136,8 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
                         assignment.ActivityId, assignment.TypeId, assignment.Status == (int)ActivityAssignmentStatus.Active,
                         evaluations.GetValueOrDefault(assignment.Id)));
                 }
-                output[studentId] = RouteProgressCalculator.Calculate(RouteProgressAssembler.Build(definitions, routeLinks));
+                output[studentId] = RouteProgressCalculator.Calculate(RouteProgressAssembler.Build(definitions, routeLinks)) with
+                { CurrentRoute = currentRoute };
             }
             authorizationVerified = false;
             if (!await sessions.IsValidAsync(actorId, cancellationToken)) throw new UnauthorizedAccessException();
@@ -147,7 +155,8 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
         }
     }
 
-    private static RouteProgressSummary Missing() => RouteProgressCalculator.Calculate(new("unavailable", []));
+    private static RouteProgressSummary Missing() => RouteProgressCalculator.Calculate(new("unavailable", [])) with
+    { CurrentRoute = new("unavailable", null) };
     private static IReadOnlyDictionary<Guid, RouteProgressSummary> Unavailable(IEnumerable<Guid> ids) =>
         ids.ToDictionary(id => id, _ => Missing());
 }

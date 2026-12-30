@@ -7,15 +7,19 @@ using Hub.Models.Enums;
 namespace Hub.Business.Students;
 
 public sealed record StudentDirectoryItem(Guid Id, string? Name, string? Identification,
-    string? Specialty, string? Coordination, RouteProgressValue? RouteProgress = null, string? TrackingStatus = null);
+    string? Specialty, string? Coordination, RouteProgressValue? RouteProgress = null, string? TrackingStatus = null,
+    CurrentRouteValue? CurrentRoute = null);
 public sealed record StudentProfileItem(Guid Id, string? Name, string? Identification,
     string? Specialty, string? Coordination, string? Email, string? Phone, StudentProfileDataStatus? DataStatus = null);
 public sealed record StudentProfileDataStatus(bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc);
 public sealed record StudentDataStatus(bool Partial, bool HubspotOutdated, DateTimeOffset? OldestFetchedAtUtc,
-    bool ProgressFilterPartial = false, bool TrackingFilterPartial = false);
+    bool ProgressFilterPartial = false, bool TrackingFilterPartial = false, bool RouteFilterPartial = false,
+    bool RouteOptionsPartial = false);
 public sealed record StudentProgressRange(decimal? Minimum, decimal? Maximum);
+public sealed record StudentRouteOption(Guid Ref, string Name, int Version);
 public sealed record StudentDirectoryPage(IReadOnlyList<StudentDirectoryItem> Items, int Page, int TotalPages,
-    int Total, IReadOnlyList<string> CoordinationOptions, string? SelectedCoordination, StudentDataStatus? DataStatus = null);
+    int Total, IReadOnlyList<string> CoordinationOptions, string? SelectedCoordination, StudentDataStatus? DataStatus = null,
+    IReadOnlyList<StudentRouteOption>? RouteOptions = null);
 
 public interface IStudentDirectoryService
 {
@@ -58,7 +62,8 @@ public sealed class StudentDirectoryService(
     {
         if (!AllowedStates.Contains(state)) throw new ArgumentException("Estado inválido.", nameof(state));
         if (page < 1) throw new ArgumentOutOfRangeException(nameof(page));
-        if (filters?.Any(filter => string.Equals(filter.Key, "trackingStatus", StringComparison.OrdinalIgnoreCase) &&
+        if (filters?.Any(filter => (string.Equals(filter.Key, "trackingStatus", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(filter.Key, "route", StringComparison.OrdinalIgnoreCase)) &&
             !string.IsNullOrWhiteSpace(filter.Value)) == true) throw new StudentCacheUnavailableException();
         var normalizedFilters = NormalizeFilters(filters);
 
@@ -135,12 +140,14 @@ public sealed class StudentDirectoryService(
             matching = matching.Where(entry => MatchesFilters(entry.Item, normalizedFilters));
 
         var filtered = matching.Select(entry => entry.Item with
-        { RouteProgress = new("unavailable", null, null, null), TrackingStatus = "unavailable" }).ToArray();
+        { RouteProgress = new("unavailable", null, null, null), TrackingStatus = "unavailable",
+            CurrentRoute = new("unavailable", null) }).ToArray();
         var totalPages = (int)Math.Ceiling((double)filtered.Length / PageSize);
         var offset = (long)(page - 1) * PageSize;
         var items = offset >= filtered.Length ? [] : filtered.Skip((int)offset).Take(PageSize).ToArray();
 
-        return new(items, page, totalPages, filtered.Length, options, selectedCoordination);
+        return new(items, page, totalPages, filtered.Length, options, selectedCoordination,
+            new(false, false, null, RouteOptionsPartial: filtered.Length > 0), []);
     }
 
     public async Task<StudentProfileItem?> GetAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken)
@@ -192,6 +199,8 @@ public sealed class StudentDirectoryService(
         var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in filters)
         {
+            if ((string.Equals(key, "trackingStatus", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, "route", StringComparison.OrdinalIgnoreCase)) && string.IsNullOrWhiteSpace(value)) continue;
             if (!TextFilterColumns.ContainsKey(key))
                 throw new ArgumentException("Filtro de columna inválido.", nameof(filters));
             var query = value.Trim();

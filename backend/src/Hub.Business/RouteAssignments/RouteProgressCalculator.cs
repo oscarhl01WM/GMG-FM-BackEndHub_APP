@@ -4,7 +4,8 @@ namespace Hub.Business.RouteAssignments;
 public sealed record RouteUnitResult(string CriterionState, bool HasCapturedValue, bool Available = true);
 public sealed record RouteProgressInput(string Status, IReadOnlyList<RouteUnitResult?> Units);
 public sealed record RouteProgressValue(string Status, int? Completed, int? Total, decimal? Percentage);
-public sealed record RouteProgressSummary(RouteProgressValue RouteProgress, string TrackingStatus);
+public sealed record CurrentRouteValue(string Status, string? Name, Guid? VersionId = null, int? VersionNumber = null);
+public sealed record RouteProgressSummary(RouteProgressValue RouteProgress, string TrackingStatus, CurrentRouteValue? CurrentRoute = null);
 
 /// <summary>Calcula indicadores de una ruta sin utilizar el estado de sincronización.</summary>
 public static class RouteProgressCalculator

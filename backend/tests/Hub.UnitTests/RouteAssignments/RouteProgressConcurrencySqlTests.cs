@@ -109,13 +109,16 @@ public sealed partial class RouteProgressSqlTests
                 Assert.False(replacing.IsCompleted);
             }
             finally { gate.Release.TrySetResult(); }
-            Assert.Equal(new RouteProgressValue("available", 1, 1, 100),
-                (await reading.WaitAsync(TimeSpan.FromSeconds(20)))[first.Student].RouteProgress);
+            var before = (await reading.WaitAsync(TimeSpan.FromSeconds(20)))[first.Student];
+            Assert.Equal(new RouteProgressValue("available", 1, 1, 100), before.RouteProgress);
+            Assert.Equal(new CurrentRouteValue("available", "Ruta sintética", first.Version, 1), before.CurrentRoute);
             await replacing.WaitAsync(TimeSpan.FromSeconds(20));
             await writer.SaveChangesAsync();
             await transaction.CommitAsync();
         }
-        Assert.Equal(new RouteProgressValue("available", 1, 2, 50), (await ReadFixture(first)).RouteProgress);
+        var afterReplacement = await ReadFixture(first);
+        Assert.Equal(new RouteProgressValue("available", 1, 2, 50), afterReplacement.RouteProgress);
+        Assert.Equal(new CurrentRouteValue("available", "Ruta sintética dos", firstWrite.Route.RouteVersionId, 2), afterReplacement.CurrentRoute);
 
         var second = await SeedConcurrentFixture();
         var secondWrite = await Replacement(second);
@@ -130,8 +133,9 @@ public sealed partial class RouteProgressSqlTests
             await observer.Entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
             Assert.False(reading.IsCompleted);
             await transaction.CommitAsync();
-            Assert.Equal(new RouteProgressValue("available", 1, 2, 50),
-                (await reading.WaitAsync(TimeSpan.FromSeconds(20)))[second.Student].RouteProgress);
+            var after = (await reading.WaitAsync(TimeSpan.FromSeconds(20)))[second.Student];
+            Assert.Equal(new RouteProgressValue("available", 1, 2, 50), after.RouteProgress);
+            Assert.Equal(new CurrentRouteValue("available", "Ruta sintética dos", secondWrite.Route.RouteVersionId, 2), after.CurrentRoute);
         }
     }
 
