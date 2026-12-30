@@ -59,8 +59,25 @@ public interface IStudentActivityAssignmentQuery
 public sealed record ActivityResultDetail(Guid AssignmentId, Guid StudentId, Guid ActivityId, string ActivityName,
     Hub.Business.Activities.ActivityCriterion Criterion, Hub.Business.Activities.ActivityTemplateView Template,
     ActivityResultValues Values, ActivityResultEvaluation Evaluation, string Version, bool CanEdit,
-    bool HasConfirmedSync, DateTimeOffset? LastConfirmedAt, IReadOnlyCollection<Guid> ProtectedFieldIds);
-public sealed record ActivityResultQueryResult(string Code, ActivityResultDetail? Detail = null, ActivityResultEvaluation? Evaluation = null);
+    bool HasConfirmedSync, DateTimeOffset? LastConfirmedAt, IReadOnlyCollection<Guid> ProtectedFieldIds)
+{
+    public bool HasTemporarySendProtection { get; init; }
+    public string? TemporarySendState { get; init; }
+    public IReadOnlyCollection<Guid> PendingProtectedFieldIds { get; init; } = [];
+    public bool CanRequestSend { get; init; }
+    public string SyncStatus { get; init; } = "not_requested";
+    public string? SendFailureCode { get; init; }
+}
+
+/// <summary>Elegibilidad de envío calculada por el servidor dentro de la consulta autorizada.</summary>
+public sealed record ActivitySendAvailabilityResult(bool CanRequestSend, string? VerifiedStatus = null, string? FailureCode = null);
+public interface IActivitySendAvailability
+{
+    Task<ActivitySendAvailabilityResult> EvaluateAsync(Guid assignmentId, ActivityResultValues values, CancellationToken token);
+}
+public sealed record ActivitySendOperationView(Guid OperationId, string State, string ResultVersion, string? FailureCode, bool IsRequester);
+public sealed record ActivityResultQueryResult(string Code, ActivityResultDetail? Detail = null, ActivityResultEvaluation? Evaluation = null,
+    ActivitySendOperationView? Operation = null);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed record ActivityResultProposal([property: System.Text.Json.Serialization.JsonRequired] string Version, [property: System.Text.Json.Serialization.JsonRequired] ActivityResultValues Values, bool CorrectionConfirmed);
 
@@ -68,6 +85,8 @@ public interface IActivityResultQuery
 {
     Task<ActivityResultQueryResult> FindAsync(Guid actorId, Guid assignmentId, CancellationToken cancellationToken);
     Task<ActivityResultQueryResult> EvaluateAsync(Guid actorId, Guid assignmentId, ActivityResultProposal proposal, CancellationToken cancellationToken);
+    Task<ActivityResultQueryResult> FindSendOperationAsync(Guid actorId, Guid assignmentId, Guid operationId, CancellationToken cancellationToken) =>
+        Task.FromResult(new ActivityResultQueryResult("result_unavailable"));
 }
 public interface IActivityResultMutationAuthorizer
 {

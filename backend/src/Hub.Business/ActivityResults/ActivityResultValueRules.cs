@@ -27,9 +27,10 @@ public static class ActivityResultValueRules
     public static bool IsValidFieldValue(string propertyType, IReadOnlyList<ActivityOptionView>? options,
         JsonElement? value, JsonElement? previous)
     {
-        if (propertyType is not ("text" or "textarea" or "phoneNumber" or "select" or "multiSelect")) return false;
+        if (propertyType is not ("text" or "textarea" or "phoneNumber" or "number" or "select" or "multiSelect")) return false;
         if (value is null || value.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return true;
         var item = value.Value;
+        if (propertyType == "number") return IsRoundTripNumber(item);
         if (propertyType is "text" or "textarea" or "phoneNumber") return item.ValueKind == JsonValueKind.String;
         if (options is null || options.Any(option => option is null) ||
             options.Select(option => option.Value).Distinct(StringComparer.Ordinal).Count() != options.Count) return false;
@@ -61,5 +62,11 @@ public static class ActivityResultValueRules
             if (option is null || (option.Hidden && !previousValues.Contains(selectedValue))) return false;
         }
         return true;
+    }
+
+    private static bool IsRoundTripNumber(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number)) return false;
+        return JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(number));
     }
 }

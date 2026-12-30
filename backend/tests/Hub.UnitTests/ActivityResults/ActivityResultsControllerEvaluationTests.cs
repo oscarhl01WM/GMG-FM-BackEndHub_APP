@@ -75,6 +75,18 @@ public sealed class ActivityResultsControllerEvaluationTests
         Assert.IsType<NotFoundObjectResult>(await controller.GetResult(Guid.NewGuid(), default));
         Assert.IsType<ConflictObjectResult>(await controller.SaveResult(Guid.NewGuid(), new("none", new(null, [], []), false), default));
     }
+
+    [Fact]
+    public async Task OperationStatusUsesAuthenticatedActorAndReturnsOnlySanitizedState()
+    {
+        var actor = Guid.NewGuid(); var assignment = Guid.NewGuid(); var operation = Guid.NewGuid();
+        var query = new FakeQuery { Operation = new(operation, "unknown", Guid.NewGuid().ToString("D"), null, true) };
+        var controller = Controller(actor, query, new FakeMutation());
+        var result = Assert.IsType<OkObjectResult>(await controller.GetSendOperation(assignment, operation, default));
+        Assert.Equal(actor, query.Actor);
+        Assert.Equal(operation, Assert.IsType<ActivitySendOperationView>(result.Value).OperationId);
+        Assert.IsType<UnauthorizedResult>(await Controller(null, query, new FakeMutation()).GetSendOperation(assignment, operation, default));
+    }
     private static ActivityResultsController Controller(Guid? actor, FakeQuery query, FakeMutation mutation)
     {
         var identity = actor is null ? new ClaimsIdentity() : new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actor.Value.ToString())], "test");
@@ -84,10 +96,13 @@ public sealed class ActivityResultsControllerEvaluationTests
     {
         public string Code { get; init; } = "ok";
         public ActivityResultDetail? Detail { get; init; }
+        public ActivitySendOperationView? Operation { get; init; }
         public Guid Actor { get; private set; }
         public Task<ActivityResultQueryResult> FindAsync(Guid actor, Guid assignment, CancellationToken token) => Task.FromResult(new ActivityResultQueryResult(Code, Detail));
         public Task<ActivityResultQueryResult> EvaluateAsync(Guid actor, Guid assignment, ActivityResultProposal proposal, CancellationToken token)
         { Actor = actor; return Task.FromResult(new ActivityResultQueryResult(Code, Evaluation: Code == "ok" ? new("pending", [], false) : null)); }
+        public Task<ActivityResultQueryResult> FindSendOperationAsync(Guid actor, Guid assignment, Guid operation, CancellationToken token)
+        { Actor = actor; return Task.FromResult(new ActivityResultQueryResult(Code, Operation: Operation)); }
     }
     private sealed class FakeMutation : IActivityResultMutationAuthorizer
     {

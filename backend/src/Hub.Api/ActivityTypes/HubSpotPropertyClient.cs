@@ -54,6 +54,8 @@ public sealed class HubSpotPropertyClient(HttpClient client, Func<TimeSpan, Canc
 
     private static PropertyLookupResult Parse(JsonElement root, string requested)
     {
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("archived", out var archived) && archived.ValueKind == JsonValueKind.True)
+            return new(PropertyLookupStatus.NotFound, null);
         if (root.ValueKind != JsonValueKind.Object ||
             !TryReadString(root, "name", out var name) ||
             !TryReadString(root, "label", out var label) ||
@@ -72,6 +74,7 @@ public sealed class HubSpotPropertyClient(HttpClient client, Func<TimeSpan, Canc
             ("string", "text") => "text",
             ("string", "textarea") => "textarea",
             ("string", "phonenumber") => "phoneNumber",
+            ("number", "number") => "number",
             _ => null
         };
         if (propertyType is null) return new(PropertyLookupStatus.Unsupported, null);

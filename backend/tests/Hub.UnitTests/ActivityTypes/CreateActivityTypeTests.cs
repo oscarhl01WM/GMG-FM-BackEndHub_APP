@@ -67,7 +67,7 @@ public sealed class CreateActivityTypeTests
     {
         var repository = new FakeRepository();
         var service = new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found,
-            new("propiedad", "Propiedad", "number", null))), repository);
+            new("propiedad", "Propiedad", "date", null))), repository);
         var result = await service.CreateAsync(new() { InternalName = "propiedad" }, default);
         Assert.Equal(ActivityTypeCreateStatus.Unsupported, result.Status);
         Assert.Null(repository.Saved);

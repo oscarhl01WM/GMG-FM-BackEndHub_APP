@@ -33,6 +33,7 @@ public sealed class ActivityRetirementControllerTests
     [Theory]
     [InlineData("assignment_already_retired")]
     [InlineData("idempotency_conflict")]
+    [InlineData("send_in_progress")]
     public async Task ConflictsRemainDistinct(string code)
     {
         var source = new Fixture { Code = code };

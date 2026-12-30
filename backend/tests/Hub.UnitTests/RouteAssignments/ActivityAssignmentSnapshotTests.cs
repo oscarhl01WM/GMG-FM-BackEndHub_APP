@@ -1,5 +1,6 @@
 using Hub.Business.RouteAssignments;
 using Hub.Business.Activities;
+using Hub.Business.ActivityTypes;
 using Hub.Models.RouteAssignments;
 using Xunit;
 
@@ -7,6 +8,50 @@ namespace Hub.UnitTests.RouteAssignments;
 
 public sealed class ActivityAssignmentSnapshotTests
 {
+    [Fact]
+    public void FactoryPreservesLinkedNumericPropertyIdentityInSnapshot()
+    {
+        var modules = new List<ActivityModule> { new(Guid.NewGuid(), "Unidad", new("attendance", null)) };
+        var properties = new List<SpecialPropertyView> { new(Guid.NewGuid(), "Cantidad", "number", false, true, "cantidad_interna", null) };
+        var detail = Detail(modules, []) with { SpecialProperties = properties,
+            ActivityTemplate = new ActivityTemplateView(1, properties, modules, []) };
+        var assignment = new ActivityAssignmentSnapshotFactory().Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            detail, "catalog-revision", DateTimeOffset.UtcNow);
+        var snapshot = ActivityTemplateRules.Read(assignment.TemplateSnapshot);
+        var captured = Assert.Single(snapshot.SpecialProperties);
+        Assert.Equal("number", captured.PropertyType);
+        Assert.Equal("cantidad_interna", captured.InternalName);
+        Assert.True(captured.IsRequiredForCompletion);
+    }
+
+    [Fact]
+    public void FactoryFreezesPrincipalPropertyAndSourceValue()
+    {
+        var modules = new List<ActivityModule> { new(Guid.NewGuid(), "Unidad", new("attendance", null)) };
+        var detail = Detail(modules, []) with { PrincipalSource = new("programas", "multiSelect", "taller_01") };
+        var assignment = new ActivityAssignmentSnapshotFactory().Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            detail, "catalog-revision", DateTimeOffset.UtcNow);
+        using var json = System.Text.Json.JsonDocument.Parse(assignment.TemplateSnapshot);
+        var source = json.RootElement.GetProperty("principalSource");
+        Assert.Equal("programas", source.GetProperty("internalName").GetString());
+        Assert.Equal("multiSelect", source.GetProperty("propertyType").GetString());
+        Assert.Equal("taller_01", source.GetProperty("sourceValue").GetString());
+    }
+
+    [Fact]
+    public void ProtectedCatalogAndAssignmentCaptureTheSameTemplateIncludingPrincipalSource()
+    {
+        var modules = new List<ActivityModule> { new(Guid.NewGuid(), "Unidad", new("attendance", null)) };
+        var source = new ActivityPrincipalSource("programas", "select", "taller_01");
+        var detail = Detail(modules, []) with { PrincipalSource = source };
+        var assignment = new ActivityAssignmentSnapshotFactory().Create(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            detail, "catalog-revision", DateTimeOffset.UtcNow);
+        var protectedTemplate = ActivityAssignmentSnapshotFactory.SerializeTemplate(detail.ActivityTemplate!, source);
+        Assert.Equal(protectedTemplate, assignment.TemplateSnapshot);
+        Assert.NotEqual(protectedTemplate, ActivityAssignmentSnapshotFactory.SerializeTemplate(detail.ActivityTemplate!, source with { SourceValue = "otro" }));
+        Assert.NotEqual(protectedTemplate, ActivityAssignmentSnapshotFactory.SerializeTemplate(detail.ActivityTemplate!, null));
+    }
+
     [Fact]
     public void FactoryCapturesValidatedCatalogConfigurationIndependently()
     {

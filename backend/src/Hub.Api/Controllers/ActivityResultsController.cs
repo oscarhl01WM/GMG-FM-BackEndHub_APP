@@ -11,7 +11,7 @@ namespace Hub.Api.Controllers;
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 [Route("api/v1")]
 public sealed class ActivityResultsController(IGradeHistoryQuery history, IStudentActivityAssignmentQuery? assignments = null,
-    IActivityResultQuery? results = null, IActivityResultMutationAuthorizer? mutation = null) : ControllerBase
+    IActivityResultQuery? results = null, IActivityResultMutationAuthorizer? mutation = null, SendRequestService? sends = null) : ControllerBase
 {
     [HttpGet("students/{studentId:guid}/activity-assignments/result-summaries")]
     public async Task<IActionResult> GetAssignments(Guid studentId, [FromQuery] int offset = 0, [FromQuery] int limit = 50,
@@ -82,6 +82,39 @@ public sealed class ActivityResultsController(IGradeHistoryQuery history, IStude
         catch (Exception) { return ResultUnavailable(); }
     }
 
+    [HttpPost("activity-assignments/{assignmentId:guid}/result/send")]
+    public async Task<IActionResult> SendResult(Guid assignmentId, [FromBody] ActivitySendProposal? proposal, CancellationToken cancellationToken)
+    {
+        if (!TryActor(out var actorId)) return Unauthorized();
+        if (proposal is null) return ResultError("invalid_input");
+        if (sends is null) return ResultUnavailable();
+        try
+        {
+            var accepted = await sends.AcceptAsync(actorId, assignmentId, proposal, cancellationToken);
+            if (!accepted.Decision.Allowed) return accepted.DependenciesUnavailable ? ResultUnavailable() : ResultError("permission_denied");
+            return accepted.Value is null ? ResultUnavailable() : Accepted(accepted.Value);
+        }
+        catch (ActivityResultWriteException error) { return ResultError(error.Code); }
+        catch (ArgumentException) { return ResultError("invalid_input"); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { return ResultUnavailable(); }
+    }
+
+    [HttpGet("activity-assignments/{assignmentId:guid}/result/send-operations/{operationId:guid}")]
+    public async Task<IActionResult> GetSendOperation(Guid assignmentId, Guid operationId, CancellationToken cancellationToken)
+    {
+        if (!TryActor(out var actorId)) return Unauthorized();
+        if (operationId == Guid.Empty) return ResultError("invalid_input");
+        if (results is null) return ResultUnavailable();
+        try
+        {
+            var result = await results.FindSendOperationAsync(actorId, assignmentId, operationId, cancellationToken);
+            return result.Code == "ok" && result.Operation is not null ? Ok(result.Operation) : ResultError(result.Code);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception) { return ResultUnavailable(); }
+    }
+
     private bool TryActor(out Guid actorId) => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out actorId) && actorId != Guid.Empty;
     private static bool Valid(ActivityResultProposal? proposal) => proposal?.Values is not null && ActivityResultWriteGuards.IsValidVersion(proposal.Version);
     private IActionResult ResultError(string code) => code switch
@@ -90,7 +123,9 @@ public sealed class ActivityResultsController(IGradeHistoryQuery history, IStude
         "invalid_input" => BadRequest(new { code, message = "Revisa los datos de la actividad." }),
         "permission_denied" => StatusCode(403, new { code, message = "No tiene permiso para esta actividad." }),
         "not_found" => NotFound(new { code, message = "No se encontró la actividad." }),
-        "assignment_retired" or "result_version_conflict" or "correction_confirmation_required" =>
+        "assignment_retired" or "result_version_conflict" or "correction_confirmation_required" or "send_not_ready" or
+        "mapping_changed" => Conflict(new { code, message = "Las propiedades vinculadas de la actividad cambiaron. Revisa su configuración antes de enviar." }),
+        "send_in_progress" or "send_resource_busy" or "send_operation_conflict" or "send_already_recorded" =>
             Conflict(new { code, message = "La actividad cambió o requiere confirmar la corrección." }),
         _ => ResultUnavailable()
     };

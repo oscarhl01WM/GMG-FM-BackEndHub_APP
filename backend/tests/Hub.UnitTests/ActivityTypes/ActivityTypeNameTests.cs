@@ -45,7 +45,7 @@ public sealed class ActivityTypeNameTests
     }
 
     [Theory]
-    [InlineData("number")]
+    [InlineData("date")]
     [InlineData("")]
     public void UnsupportedPropertyTypeIsRejected(string propertyType)
     {

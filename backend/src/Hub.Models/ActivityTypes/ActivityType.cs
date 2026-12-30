@@ -10,7 +10,7 @@ public sealed class ActivityType
     // La clave cabe en un índice único de SQL Server con Unicode.
     public const int MaxNormalizedNameLength = 450;
     private static readonly HashSet<string> SupportedPropertyTypes =
-        ["multiSelect", "select", "text", "textarea", "phoneNumber"];
+        ["multiSelect", "select", "text", "textarea", "phoneNumber", "number"];
 
     private ActivityType() { }
 

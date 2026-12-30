@@ -60,11 +60,16 @@ public sealed record ActivityDetail(Guid Id, Guid TypeId, string TypeName, strin
     string Version, Guid CreatedBy, DateTimeOffset CreatedAt,
     Guid? LastEditedBy, DateTimeOffset? LastEditedAt)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ActivityPrincipalSource? PrincipalSource { get; init; }
     public ActivityTemplateView? ActivityTemplate { get; init; }
     public ActivityCriterion? Criterion => Criteria.FirstOrDefault();
     public string ConfigurationStatus { get; init; } = "pending_configuration";
     public IReadOnlyList<string> ConfigurationIssues { get; init; } = [];
 }
+
+/// <summary>Identidad del origen del catálogo, capturada al asignar.</summary>
+public sealed record ActivityPrincipalSource(string InternalName, string PropertyType, string SourceValue);
 
 public enum ActivityConfigurationWriteResult { Saved, NotFound, Invalid, Conflict, Assigned }
 

@@ -19,4 +19,18 @@ public sealed class ActivityResultRevisionPersistenceTests
         if (delete) db.ActivityResultRevisions.Remove(revision); else revision.Values = "{\"changed\":true}";
         await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SendEvidenceCannotBeEditedOrDeleted(bool delete)
+    {
+        await using var db = new HubDbContext(new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        var evidence = new ActivitySendEvidenceRow { OperationId = Guid.NewGuid(), AssignmentId = Guid.NewGuid(), ResultVersion = Guid.NewGuid(),
+            Kind = "confirmed", FieldIdsJson = "[]", RecordedAtUtc = DateTimeOffset.UtcNow };
+        db.ActivitySendEvidence.Add(evidence);
+        await db.SaveChangesAsync();
+        if (delete) db.ActivitySendEvidence.Remove(evidence); else evidence.FieldIdsJson = "[\"changed\"]";
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+    }
 }
