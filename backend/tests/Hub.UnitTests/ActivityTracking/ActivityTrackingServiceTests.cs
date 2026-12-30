@@ -404,7 +404,7 @@ public sealed class ActivityTrackingServiceTests
         };
         db.ActivityResults.AddRange(Result(old, 50, "Anterior"), Result(current, 85, "Permiso recibido"));
         await db.SaveChangesAsync();
-        var source = new SqlActivityTrackingResultsSource(db, new ClosedGuard());
+        var source = new SqlActivityTrackingResultsSource(db, new ClosedGuard(), new AbsentEvidence());
         var service = Create(data, CacheFor(reference, "Ana", "owner-a"), new Query([old, current]), resultsSource: source);
         var actor = data.ActorId(UserRole.SuperAdmin);
         var filtered = await service.ListAsync(actor, UserRole.SuperAdmin, new ActivityTrackingRequest
@@ -462,5 +462,10 @@ public sealed class ActivityTrackingServiceTests
     {
         public Task<SyncCapabilityState> ReadLockedAsync(CancellationToken cancellationToken) =>
             Task.FromResult(SyncCapabilityState.ClosedWithoutConfirmations);
+    }
+    private sealed class AbsentEvidence : ISyncEvidenceReader
+    {
+        public Task<SyncEvidenceReadResult> ReadAsync(Guid assignmentId, CancellationToken cancellationToken) =>
+            Task.FromResult(SyncEvidenceReadResult.AuthoritativeAbsent());
     }
 }

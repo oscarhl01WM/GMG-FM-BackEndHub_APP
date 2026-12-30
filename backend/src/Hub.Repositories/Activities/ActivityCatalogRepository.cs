@@ -34,7 +34,7 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
         var result = await (from activity in db.CatalogActivities.AsNoTracking()
                             join type in db.ActivityTypes.AsNoTracking() on activity.TypeId equals type.Id
                             where activity.Id == id
-                            select new { Activity = activity, TypeName = type.Name }).SingleOrDefaultAsync(cancellationToken);
+                            select new { Activity = activity, TypeName = type.Name, type.InternalName, type.PropertyType }).SingleOrDefaultAsync(cancellationToken);
         if (result is null) return null;
         var item = result.Activity;
         var template = ActivityTemplateRules.Read(item.ActivityTemplate);
@@ -43,7 +43,7 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
         return new ActivityDetail(item.Id, item.TypeId, result.TypeName, item.Name, item.AvailableForSelection,
             ActivityTypeQueryService.ReadSpecialProperties(item.SpecialProperties, true), criteria,
             Convert.ToBase64String(item.Version), item.CreatedBy, item.CreatedAt,
-            item.LastEditedBy, item.LastEditedAt) { ActivityTemplate = template, ConfigurationStatus = valid ? "ready" : "pending_configuration",
+            item.LastEditedBy, item.LastEditedAt) { ActivityTemplate = template, PrincipalSource = new(result.InternalName, result.PropertyType, item.SourceValue), ConfigurationStatus = valid ? "ready" : "pending_configuration",
                 ConfigurationIssues = valid ? [] : ["Completa el criterio y los módulos requeridos."] };
     }
 

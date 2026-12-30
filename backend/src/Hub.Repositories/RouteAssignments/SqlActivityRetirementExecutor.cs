@@ -84,6 +84,26 @@ public sealed class SqlActivityRetirementExecutor(HubDbContext db, BusinessAutho
         if (assignment is null || assignment.StudentId != business.StudentId) return new("not_found");
         if (assignment.Status != 0) return new("assignment_already_retired");
 
+        // El despachador debe adquirir primero los mismos bloqueos de negocio y asignación.
+        var barrier = await db.ActivitySendAssignmentBarriers.FromSqlInterpolated(
+            $"SELECT * FROM [ACTIVITY_SEND_ASSIGNMENT_BARRIER] WITH (UPDLOCK, HOLDLOCK) WHERE [AssignmentId] = {assignment.Id}")
+            .SingleOrDefaultAsync(cancellationToken);
+        if (barrier is not null)
+        {
+            var send = await db.ActivitySendRequests.FromSqlInterpolated(
+                $"SELECT * FROM [ACTIVITY_SEND_REQUEST] WITH (UPDLOCK, HOLDLOCK) WHERE [OperationId] = {barrier.OperationId}")
+                .SingleOrDefaultAsync(cancellationToken);
+            if (send is null || send.AssignmentId != assignment.Id) return new("send_unavailable");
+            var action = SendRetirementPolicy.Decide(send.State);
+            if (action == RetirementSendAction.Wait) return new("send_in_progress");
+            if (action != RetirementSendAction.CancelBeforeRetiring) return new("send_unavailable");
+            send.State = "cancelled";
+            send.UpdatedAtUtc = clock.UtcNow.ToUniversalTime();
+            var resourceBarriers = await db.ActivitySendResourceBarriers.Where(item => item.OperationId == send.OperationId).ToListAsync(cancellationToken);
+            db.ActivitySendResourceBarriers.RemoveRange(resourceBarriers);
+            db.ActivitySendAssignmentBarriers.Remove(barrier);
+        }
+
         RouteUnitLinkRow? link = null;
         if (route is not null)
             link = await db.RouteUnitLinks.SingleOrDefaultAsync(x => x.RouteAssignmentId == route.Id &&

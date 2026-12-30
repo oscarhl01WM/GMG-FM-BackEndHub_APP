@@ -49,6 +49,7 @@ public sealed class ActivityAssignmentsController(ActivityAssignmentRetirementGa
             "invalid_input" => BadRequest(new { code = result.Code }),
             "not_found" => NotFound(new { code = result.Code }),
             "permission_denied" => StatusCode(403, new { code = result.Code }),
+            "send_in_progress" => Conflict(new { code = result.Code, message = "Espera a que se resuelva el envío a HubSpot antes de retirar la actividad." }),
             "assignment_already_retired" or "idempotency_conflict" or "business_changed" => Conflict(new { code = result.Code }),
             _ => Unavailable()
         };

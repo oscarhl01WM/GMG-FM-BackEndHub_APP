@@ -36,12 +36,14 @@ internal static class SqlRouteCatalogLocks
         if (initialCatalog.Count != activityIds.Length) throw new RouteCatalogLockException("catalog_unavailable", "El catálogo no está disponible.");
         var typeIds = initialCatalog.Select(x => x.TypeId).Concat(initialRequirements.Select(x => x.ActivityTypeId))
             .Distinct().OrderBy(x => x).ToArray();
+        var types = new Dictionary<Guid, (string InternalName, string PropertyType)>();
         foreach (var id in typeIds)
         {
             var type = await db.ActivityTypes.FromSqlInterpolated(
                 $"SELECT * FROM [ACTIVITY_TYPE] WITH (UPDLOCK, HOLDLOCK) WHERE [Id] = {id}")
                 .AsNoTracking().SingleOrDefaultAsync(token);
             if (type is null) throw new RouteCatalogLockException("catalog_unavailable", "El tipo de actividad no está disponible.");
+            types.Add(id, (type.InternalName, type.PropertyType));
         }
         var version = await versionLock.AcquireAsync(versionId, token);
         if (version is null || !version.IsActive || version.Revision != expectedRevision)
@@ -78,8 +80,10 @@ internal static class SqlRouteCatalogLocks
                 if (criteria.Count != 1 || !ActivityTemplateRules.IsValid(
                     template, criteria[0], activity.SpecialProperties))
                     throw new RouteCatalogLockException("activity_configuration_invalid", "La actividad no tiene configuración válida.");
+                var type = types[activity.TypeId];
+                var source = new ActivityPrincipalSource(type.InternalName, type.PropertyType, activity.SourceValue);
                 protectedActivities.Add(id, new(activity.TypeId, JsonSerializer.Serialize(criteria, JsonOptions),
-                    JsonSerializer.Serialize(template, JsonOptions)));
+                    ActivityAssignmentSnapshotFactory.SerializeTemplate(template, source)));
             }
             catch (RouteCatalogLockException) { throw; }
             catch (Exception error) when (error is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)

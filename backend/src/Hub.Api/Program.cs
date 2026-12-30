@@ -108,7 +108,14 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<IResultSessionContext, HttpResultSessionContext>();
 builder.Services.AddScoped<IActivityResultSessionValidator, SqlActivityResultSessionValidator>();
 builder.Services.AddScoped<ISyncCapabilityStateReader, SqlSyncCapabilityStateReader>();
-builder.Services.AddScoped<ISyncEvidenceReader, ClosedSyncEvidenceReader>();
+builder.Services.AddSingleton<IActivitySendSafetyPolicy, EnvironmentActivitySendSafetyPolicy>();
+builder.Services.AddScoped<ISyncEvidenceReader, SyncEvidenceReader>();
+builder.Services.AddScoped<ActivitySendDestinationResolver>();
+builder.Services.AddScoped<ActivitySendPrincipalSourceResolver>();
+builder.Services.AddScoped<IActivitySendMappingApproval, ConfiguredActivitySendMappingApproval>();
+builder.Services.AddScoped<IActivitySendRequestStore, ActivitySendRequestStore>();
+builder.Services.AddScoped<IActivitySendAvailability, ActivitySendAvailability>();
+builder.Services.AddScoped<SendRequestService>();
 builder.Services.AddScoped<IActivityResultRepository, ActivityResultRepository>();
 builder.Services.AddScoped<IActivityResultMutationAuthorizer, ActivityResultMutationAuthorizer>();
 builder.Services.AddScoped<GradeHistoryAuthorization>();
@@ -175,6 +182,20 @@ builder.Services.AddHttpClient("HubSpotSync", (services, client) =>
     var serviceKey = services.GetRequiredService<IConfiguration>()["HubSpot:ServiceKey"];
     if (!string.IsNullOrWhiteSpace(serviceKey)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", serviceKey);
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
+builder.Services.AddHttpClient("HubSpotResultWrite", (services, client) =>
+{
+    client.BaseAddress = new Uri("https://api.hubapi.com/");
+    var serviceKey = services.GetRequiredService<IConfiguration>()["HubSpot:ServiceKey"];
+    if (!string.IsNullOrWhiteSpace(serviceKey)) client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", serviceKey);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).RemoveAllLoggers();
+builder.Services.AddScoped(services => new HubSpotResultWriter(
+    services.GetRequiredService<IHttpClientFactory>().CreateClient("HubSpotResultWrite"),
+    services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"],
+    services.GetRequiredService<IActivityTypePropertyReader>()));
+builder.Services.AddScoped<IHubSpotResultWriter>(services => services.GetRequiredService<HubSpotResultWriter>());
+builder.Services.AddScoped<SqlActivitySendDispatchStore>();
+builder.Services.AddScoped<IActivitySendDispatchStore>(services => services.GetRequiredService<SqlActivitySendDispatchStore>());
+builder.Services.AddScoped<ActivitySendProcessor>();
 builder.Services.AddScoped(services => new HubSpotProfileClient(
     services.GetRequiredService<IHttpClientFactory>().CreateClient("HubSpotProfiles"),
     pipelineId: services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"]));
@@ -205,6 +226,7 @@ builder.Services.AddScoped(services =>
         services.GetRequiredService<StudentCrmRateLimiter>(), TimeSpan.FromSeconds(options.LeaseSeconds), TimeSpan.FromSeconds(options.DirectReadTimeoutSeconds));
 });
 builder.Services.AddHostedService<StudentCacheProcessor>();
+builder.Services.AddHostedService<ActivitySendWorker>();
 if (builder.Environment.IsDevelopment())
 {
     builder.Services.AddSingleton<ILocalPreviewProcess, LocalHubSpotPreview>();

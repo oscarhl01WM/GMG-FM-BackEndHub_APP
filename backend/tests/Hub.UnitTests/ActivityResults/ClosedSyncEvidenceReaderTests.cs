@@ -7,11 +7,11 @@ namespace Hub.UnitTests.ActivityResults;
 public sealed class ClosedSyncEvidenceReaderTests
 {
     [Theory]
-    [InlineData(SyncCapabilityState.ClosedWithoutConfirmations, SyncEvidenceStatus.AuthoritativeAbsent)]
+    [InlineData(SyncCapabilityState.ClosedWithoutConfirmations, SyncEvidenceStatus.Unavailable)]
     [InlineData(SyncCapabilityState.SendingEnabled, SyncEvidenceStatus.Unavailable)]
     [InlineData(SyncCapabilityState.ConfirmationsImported, SyncEvidenceStatus.Unavailable)]
     [InlineData(SyncCapabilityState.Unknown, SyncEvidenceStatus.Unavailable)]
-    public async Task ReturnsAbsenceOnlyForTheClosedAuthoritativeState(SyncCapabilityState state, SyncEvidenceStatus expected)
+    public async Task LegacyReaderNeverClaimsAbsenceWithoutHistoryEvidence(SyncCapabilityState state, SyncEvidenceStatus expected)
     {
         var source = new FakeState { State = state };
         var reader = new ClosedSyncEvidenceReader(source);
@@ -25,7 +25,7 @@ public sealed class ClosedSyncEvidenceReaderTests
         var source = new FakeState { State = SyncCapabilityState.ClosedWithoutConfirmations };
         var reader = new ClosedSyncEvidenceReader(source);
         var assignment = Guid.NewGuid();
-        Assert.Equal(SyncEvidenceStatus.AuthoritativeAbsent, (await reader.ReadAsync(assignment, default)).Status);
+        Assert.Equal(SyncEvidenceStatus.Unavailable, (await reader.ReadAsync(assignment, default)).Status);
         source.State = SyncCapabilityState.SendingEnabled;
         Assert.Equal(SyncEvidenceStatus.Unavailable, (await reader.ReadAsync(assignment, default)).Status);
         source.State = SyncCapabilityState.ConfirmationsImported;

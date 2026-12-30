@@ -43,4 +43,17 @@ public sealed class ActivityResultProtectionTests
         Assert.False(ActivityResultProtectionPolicy.CanApply(assignment, evidence, before, after, false));
         Assert.True(ActivityResultProtectionPolicy.CanApply(assignment, evidence, before, after, true));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PendingBarrierCannotBeBypassedByCorrectionConfirmation(bool confirmed)
+    {
+        var assignment = Guid.NewGuid(); var sent = Guid.NewGuid(); var local = Guid.NewGuid();
+        var before = new ActivityResultValues(J(true), [], [new(sent, J("valor")), new(local, J("local"))]);
+        var barrier = SyncEvidenceReadResult.AuthoritativeAbsent().WithTemporaryProtection([sent]);
+        Assert.False(ActivityResultProtectionPolicy.CanApply(assignment, barrier, before, before with { CriterionValue = J(false) }, confirmed));
+        Assert.False(ActivityResultProtectionPolicy.CanApply(assignment, barrier, before, before with { Fields = [new(sent, J("nuevo")), new(local, J("local"))] }, confirmed));
+        Assert.True(ActivityResultProtectionPolicy.CanApply(assignment, barrier, before, before with { Fields = [new(sent, J("valor")), new(local, J("nuevo"))] }, confirmed));
+    }
 }

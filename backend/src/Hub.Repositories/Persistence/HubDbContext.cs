@@ -45,6 +45,10 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     public DbSet<SyncCapabilityStateRow> SyncCapabilityStates => Set<SyncCapabilityStateRow>();
     public DbSet<ActivityResultRow> ActivityResults => Set<ActivityResultRow>();
     public DbSet<ActivityResultRevisionRow> ActivityResultRevisions => Set<ActivityResultRevisionRow>();
+    public DbSet<ActivitySendRequestRow> ActivitySendRequests => Set<ActivitySendRequestRow>();
+    public DbSet<ActivitySendAssignmentBarrierRow> ActivitySendAssignmentBarriers => Set<ActivitySendAssignmentBarrierRow>();
+    public DbSet<ActivitySendResourceBarrierRow> ActivitySendResourceBarriers => Set<ActivitySendResourceBarrierRow>();
+    public DbSet<ActivitySendEvidenceRow> ActivitySendEvidence => Set<ActivitySendEvidenceRow>();
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
@@ -62,9 +66,62 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
     {
         if (ChangeTracker.Entries<ActivityResultRevisionRow>().Any(entry => entry.State is EntityState.Modified or EntityState.Deleted))
             throw new InvalidOperationException("Las revisiones de resultados son inmutables.");
+        if (ChangeTracker.Entries<ActivitySendEvidenceRow>().Any(entry => entry.State is EntityState.Modified or EntityState.Deleted))
+            throw new InvalidOperationException("La evidencia de envío es inmutable.");
     }
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var send = modelBuilder.Entity<ActivitySendRequestRow>();
+        send.ToTable("ACTIVITY_SEND_REQUEST", table =>
+        {
+            table.HasCheckConstraint("CK_ACTIVITY_SEND_REQUEST_State", "[State] IN ('queued','dispatching','confirmed','already_present','failed_not_applied','unknown','cancelled')");
+            table.HasCheckConstraint("CK_ACTIVITY_SEND_REQUEST_Fields_Json", "ISJSON([FrozenFields]) = 1");
+            table.HasCheckConstraint("CK_ACTIVITY_SEND_REQUEST_Fingerprint", "DATALENGTH([RequestFingerprint]) = 32");
+        });
+        send.HasKey(x => x.OperationId);
+        send.HasAlternateKey(x => new { x.OperationId, x.AssignmentId });
+        send.HasAlternateKey(x => new { x.OperationId, x.AssignmentId, x.ResultVersion });
+        send.Property(x => x.OperationId).ValueGeneratedNever();
+        send.Property(x => x.BusinessCrmId).HasMaxLength(450).IsRequired();
+        send.Property(x => x.FrozenFields).IsRequired();
+        send.Property(x => x.RequestFingerprint).HasMaxLength(32).IsRequired();
+        send.Property(x => x.State).HasMaxLength(24).IsRequired();
+        send.Property(x => x.FailureCode).HasMaxLength(64);
+        send.Property(x => x.Version).IsRowVersion();
+        send.HasIndex(x => new { x.AssignmentId, x.AcceptedAtUtc });
+        send.HasOne<ActivityAssignmentRow>().WithMany().HasForeignKey(x => x.AssignmentId).OnDelete(DeleteBehavior.Restrict);
+        send.HasOne<StudentRecord>().WithMany().HasForeignKey(x => x.StudentId).OnDelete(DeleteBehavior.Restrict);
+        send.HasOne<UserAccount>().WithMany().HasForeignKey(x => x.ActorId).OnDelete(DeleteBehavior.Restrict);
+
+        var assignmentBarrier = modelBuilder.Entity<ActivitySendAssignmentBarrierRow>();
+        assignmentBarrier.ToTable("ACTIVITY_SEND_ASSIGNMENT_BARRIER");
+        assignmentBarrier.HasKey(x => x.AssignmentId);
+        assignmentBarrier.Property(x => x.AssignmentId).ValueGeneratedNever();
+        assignmentBarrier.HasIndex(x => x.OperationId).IsUnique();
+        assignmentBarrier.HasOne<ActivitySendRequestRow>().WithMany().HasForeignKey(x => new { x.OperationId, x.AssignmentId })
+            .HasPrincipalKey(x => new { x.OperationId, x.AssignmentId }).OnDelete(DeleteBehavior.Restrict);
+
+        var resourceBarrier = modelBuilder.Entity<ActivitySendResourceBarrierRow>();
+        resourceBarrier.ToTable("ACTIVITY_SEND_RESOURCE_BARRIER", table =>
+            table.HasCheckConstraint("CK_ACTIVITY_SEND_RESOURCE_BARRIER_Key", "DATALENGTH([ResourceKey]) = 32"));
+        resourceBarrier.HasKey(x => x.ResourceKey);
+        resourceBarrier.Property(x => x.ResourceKey).HasMaxLength(32).ValueGeneratedNever();
+        resourceBarrier.HasIndex(x => x.OperationId);
+        resourceBarrier.HasOne<ActivitySendRequestRow>().WithMany().HasForeignKey(x => x.OperationId).OnDelete(DeleteBehavior.Restrict);
+
+        var sendEvidence = modelBuilder.Entity<ActivitySendEvidenceRow>();
+        sendEvidence.ToTable("ACTIVITY_SEND_EVIDENCE", table =>
+        {
+            table.HasCheckConstraint("CK_ACTIVITY_SEND_EVIDENCE_Kind", "[Kind] IN ('confirmed','already_present')");
+            table.HasCheckConstraint("CK_ACTIVITY_SEND_EVIDENCE_Fields_Json", "ISJSON([FieldIdsJson]) = 1");
+        });
+        sendEvidence.HasKey(x => x.OperationId);
+        sendEvidence.Property(x => x.OperationId).ValueGeneratedNever();
+        sendEvidence.Property(x => x.Kind).HasMaxLength(24).IsRequired();
+        sendEvidence.Property(x => x.FieldIdsJson).IsRequired();
+        sendEvidence.HasIndex(x => new { x.AssignmentId, x.RecordedAtUtc });
+        sendEvidence.HasOne<ActivitySendRequestRow>().WithMany().HasForeignKey(x => new { x.OperationId, x.AssignmentId, x.ResultVersion })
+            .HasPrincipalKey(x => new { x.OperationId, x.AssignmentId, x.ResultVersion }).OnDelete(DeleteBehavior.Restrict);
         var syncCapability = modelBuilder.Entity<SyncCapabilityStateRow>();
         syncCapability.ToTable("ACTIVITY_SYNC_CAPABILITY", table =>
         {

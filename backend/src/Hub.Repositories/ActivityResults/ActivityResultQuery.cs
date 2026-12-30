@@ -16,20 +16,24 @@ namespace Hub.Repositories.ActivityResults;
 /// <summary>Consulta o preevalúa resultados bajo autorización, versión y evidencia confiable.</summary>
 public sealed class ActivityResultQuery(HubDbContext db, IEnumerable<IAssignmentBusinessContextSource> sources,
     BusinessAuthorizationService authorization, ITransactionalSecurityEventWriter audit, ISyncEvidenceReader evidenceReader,
-    IClock clock, IActivityResultSessionValidator sessions) : IActivityResultQuery
+    IClock clock, IActivityResultSessionValidator sessions, IActivitySendAvailability? sendAvailability = null) : IActivityResultQuery
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public Task<ActivityResultQueryResult> FindAsync(Guid actorId, Guid assignmentId, CancellationToken token) =>
-        ExecuteAsync(actorId, assignmentId, null, token);
+        ExecuteAsync(actorId, assignmentId, null, null, token);
 
     public Task<ActivityResultQueryResult> EvaluateAsync(Guid actorId, Guid assignmentId, ActivityResultProposal proposal, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(proposal);
-        return ExecuteAsync(actorId, assignmentId, proposal, token);
+        return ExecuteAsync(actorId, assignmentId, proposal, null, token);
     }
 
-    private async Task<ActivityResultQueryResult> ExecuteAsync(Guid actorId, Guid assignmentId, ActivityResultProposal? proposal, CancellationToken token)
+    public Task<ActivityResultQueryResult> FindSendOperationAsync(Guid actorId, Guid assignmentId, Guid operationId, CancellationToken token) =>
+        operationId == Guid.Empty ? Task.FromResult(new ActivityResultQueryResult("invalid_input")) :
+            ExecuteAsync(actorId, assignmentId, null, operationId, token);
+
+    private async Task<ActivityResultQueryResult> ExecuteAsync(Guid actorId, Guid assignmentId, ActivityResultProposal? proposal, Guid? operationId, CancellationToken token)
     {
         if (actorId == Guid.Empty || assignmentId == Guid.Empty || (proposal is not null && proposal.Values is null)) return new("invalid_input");
         if (!db.Database.IsSqlServer() || db.Database.CurrentTransaction is not null || db.ChangeTracker.HasChanges())
@@ -87,13 +91,39 @@ public sealed class ActivityResultQuery(HubDbContext db, IEnumerable<IAssignment
         var previous = result is null ? ActivityResultValueFactory.Empty(configuration) :
             JsonSerializer.Deserialize<ActivityResultValues>(result.Values, JsonOptions) ?? throw new InvalidOperationException("Resultado persistido inválido.");
         var evidence = await evidenceReader.ReadAsync(assignmentId, token);
-        if (evidence.Status == SyncEvidenceStatus.Unavailable || (result is null && evidence.Status == SyncEvidenceStatus.Confirmed))
+        if (evidence.Status == SyncEvidenceStatus.Unavailable || (result is null && (evidence.Status == SyncEvidenceStatus.Confirmed || evidence.HasTemporaryProtection)))
             return new("evidence_unavailable");
+        if (operationId is { } requestedOperation)
+        {
+            var operation = await db.ActivitySendRequests.AsNoTracking().SingleOrDefaultAsync(item =>
+                item.OperationId == requestedOperation && item.AssignmentId == assignmentId, token);
+            if (operation is null) return new("not_found");
+            if (operation.State is "confirmed" or "already_present")
+            {
+                var operationEvidence = await db.ActivitySendEvidence.AsNoTracking().SingleOrDefaultAsync(item => item.OperationId == operation.OperationId, token);
+                if (ActivitySendEvidenceValidation.ReadFieldIds(operation, operationEvidence) is null) return new("evidence_unavailable");
+            }
+            if (operation.State is not ("queued" or "dispatching" or "confirmed" or "already_present" or "failed_not_applied" or "unknown" or "cancelled"))
+                return new("evidence_unavailable");
+            var failure = operation.State == "failed_not_applied" ? ActivitySendAvailability.FailureCode(operation.FailureCode) : null;
+            if (!await sessions.IsValidAsync(actorId, token)) return new("session_invalid");
+            await transaction.CommitAsync(token);
+            return new("ok", Operation: new(operation.OperationId, operation.State, operation.ResultVersion.ToString("D"), failure, operation.ActorId == actorId));
+        }
         ActivityResultEvaluation evaluation;
         try { evaluation = ActivityResultEvaluationService.Evaluate(assignmentId, configuration, previous,
             proposal?.Values ?? previous, evidence, proposal?.CorrectionConfirmed ?? false); }
         catch (ArgumentException) { return new("invalid_input"); }
         catch (ActivityResultWriteException error) { return new(error.Code); }
+        var availability = new ActivitySendAvailabilityResult(false);
+        if (!evidence.HasTemporaryProtection && sendAvailability is not null)
+        {
+            try { availability = await sendAvailability.EvaluateAsync(assignmentId, proposal?.Values ?? previous, token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception) { availability = new(false); }
+        }
+        var canRequestSend = canEdit && evaluation.WouldComplete && availability.CanRequestSend;
+        evaluation = evaluation with { CanRequestSend = canRequestSend };
         if (proposal is not null)
         {
             if (!await sessions.IsValidAsync(actorId, token)) return new("session_invalid");
@@ -106,7 +136,16 @@ public sealed class ActivityResultQuery(HubDbContext db, IEnumerable<IAssignment
         var detail = new ActivityResultDetail(assignment.Id, studentId.Value, assignment.ActivityId, activityName,
             configuration.Criterion, configuration.Template, previous, evaluation,
             result?.Version.ToString("D") ?? ActivityResultWriteGuards.AbsentVersion, canEdit,
-            sync is not null, sync?.ConfirmedAt, sync?.SentFieldIds ?? []);
+            sync is not null, sync?.ConfirmedAt, sync?.SentFieldIds ?? [])
+        {
+            HasTemporarySendProtection = evidence.HasTemporaryProtection,
+            TemporarySendState = evidence.TemporarySendState,
+            PendingProtectedFieldIds = evidence.TemporaryProtectedFieldIds,
+            CanRequestSend = canRequestSend,
+            SyncStatus = evidence.HasTemporaryProtection ? evidence.TemporarySendState == "unknown" ? "unknown" : "pending" :
+                availability.VerifiedStatus ?? (sync is null ? "not_requested" : "confirmed"),
+            SendFailureCode = availability.FailureCode
+        };
         if (!await sessions.IsValidAsync(actorId, token)) return new("session_invalid");
         await transaction.CommitAsync(token);
         return new("ok", detail);

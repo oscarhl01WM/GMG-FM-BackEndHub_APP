@@ -41,7 +41,7 @@ public sealed class ActivityResultRepository(HubDbContext db, ISyncEvidenceReade
         var previous = result is null ? ActivityResultValueFactory.Empty(configuration) :
             JsonSerializer.Deserialize<ActivityResultValues>(result.Values, JsonOptions) ?? throw new InvalidOperationException("Resultado persistido inválido.");
         var evidence = await evidenceReader.ReadAsync(request.AssignmentId, cancellationToken);
-        if (result is null && evidence.Status == SyncEvidenceStatus.Confirmed)
+        if (result is null && (evidence.Status == SyncEvidenceStatus.Confirmed || evidence.HasTemporaryProtection))
             throw new InvalidOperationException("El resultado confirmado no está disponible.");
         var evaluation = ActivityResultEvaluationService.Evaluate(request.AssignmentId, configuration, previous, request.Values,
             evidence, request.CorrectionConfirmed);

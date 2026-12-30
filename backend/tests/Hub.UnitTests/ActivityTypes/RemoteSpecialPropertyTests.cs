@@ -38,6 +38,7 @@ public sealed class RemoteSpecialPropertyTests
     [InlineData("text")]
     [InlineData("textarea")]
     [InlineData("phoneNumber")]
+    [InlineData("number")]
     public async Task SavesEachSupportedRemoteType(string type)
     {
         var repository = new Repository();

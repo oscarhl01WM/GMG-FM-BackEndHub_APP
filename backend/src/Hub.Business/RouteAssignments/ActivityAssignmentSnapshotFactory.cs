@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Hub.Business.Activities;
 using Hub.Models.RouteAssignments;
 
@@ -34,7 +35,7 @@ public sealed class ActivityAssignmentSnapshotFactory
         {
             // Validar exactamente los valores serializados que se guardarán en la asignación.
             criterion = JsonSerializer.Serialize(activity.Criteria, JsonOptions);
-            template = JsonSerializer.Serialize(activity.ActivityTemplate, JsonOptions);
+            template = SerializeTemplate(activity.ActivityTemplate, activity.PrincipalSource);
             var properties = JsonSerializer.Serialize(activity.SpecialProperties, JsonOptions);
             var capturedCriteria = JsonSerializer.Deserialize<List<ActivityCriterion>>(criterion, JsonOptions);
             var capturedTemplate = ActivityTemplateRules.Read(template);
@@ -46,5 +47,16 @@ public sealed class ActivityAssignmentSnapshotFactory
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
         { throw new ActivitySnapshotException("activity_configuration_invalid"); }
         return new ActivityAssignment(assignmentId, studentId, activity.Id, actorId, assignedAtUtc, criterion, template);
+    }
+
+    /// <summary>Conserva la plantilla y el origen CRM en la representación usada al validar y guardar.</summary>
+    public static string SerializeTemplate(ActivityTemplateView template, ActivityPrincipalSource? source)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        var serialized = JsonSerializer.Serialize(template, JsonOptions);
+        if (source is null) return serialized;
+        var snapshot = JsonNode.Parse(serialized) as JsonObject ?? throw new InvalidOperationException("Plantilla inválida.");
+        snapshot["principalSource"] = JsonSerializer.SerializeToNode(source, JsonOptions);
+        return snapshot.ToJsonString();
     }
 }

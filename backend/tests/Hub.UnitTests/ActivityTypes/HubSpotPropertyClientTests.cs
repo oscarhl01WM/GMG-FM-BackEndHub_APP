@@ -8,6 +8,14 @@ namespace Hub.UnitTests.ActivityTypes;
 
 public sealed class HubSpotPropertyClientTests
 {
+    [Fact]
+    public async Task ArchivedPropertyIsNotAvailableForSending()
+    {
+        var handler = new FakeHandler(_ => Json("{\"name\":\"campo\",\"label\":\"Campo\",\"type\":\"string\",\"fieldType\":\"text\",\"archived\":true}"));
+        var result = await CreateClient(handler).FindAsync("campo", default);
+        Assert.Equal(PropertyLookupStatus.NotFound, result.Status);
+    }
+
     [Theory]
     [InlineData("text", "text")]
     [InlineData("textarea", "textarea")]
@@ -117,8 +125,18 @@ public sealed class HubSpotPropertyClientTests
     [Fact]
     public async Task UnknownTypeIsUnsupported()
     {
-        var handler = new FakeHandler(_ => Json("{\"name\":\"campo\",\"label\":\"Campo\",\"type\":\"number\",\"fieldType\":\"number\"}"));
+        var handler = new FakeHandler(_ => Json("{\"name\":\"campo\",\"label\":\"Campo\",\"type\":\"date\",\"fieldType\":\"date\"}"));
         Assert.Equal(PropertyLookupStatus.Unsupported, (await CreateClient(handler).FindAsync("campo", default)).Status);
+    }
+
+    [Fact]
+    public async Task ReadsNumericMetadata()
+    {
+        var handler = new FakeHandler(_ => Json("{\"name\":\"campo\",\"label\":\"Campo\",\"type\":\"number\",\"fieldType\":\"number\"}"));
+        var result = await CreateClient(handler).FindAsync("campo", default);
+        Assert.Equal(PropertyLookupStatus.Found, result.Status);
+        Assert.Equal("number", result.Property!.PropertyType);
+        Assert.Null(result.Property.Options);
     }
 
     [Theory]
