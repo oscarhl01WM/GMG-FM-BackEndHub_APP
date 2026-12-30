@@ -41,6 +41,8 @@ public static class ActivityTrackingResultsProjection
                 else if (property.PropertyType == "multiSelect")
                     fields.Add(property.Id, new("available", string.Join(", ", value!.Value.EnumerateArray()
                         .Select(item => property.Options!.Single(option => option.Value == item.GetString()).Label))));
+                else if (property.PropertyType == "number")
+                    fields.Add(property.Id, new("available", value!.Value.GetRawText()));
                 else
                     fields.Add(property.Id, new("available", value!.Value.GetString()));
             }
