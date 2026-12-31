@@ -1,5 +1,6 @@
 using System.Data;
 using Hub.Business.ActivityResults;
+using Hub.Business.ActivityTracking;
 using Hub.Business.Authorization;
 using Hub.Business.Identity;
 using Hub.Business.RouteAssignments;
@@ -7,13 +8,15 @@ using Hub.Models.Enums;
 using Hub.Models.Identity;
 using Hub.Repositories.Persistence;
 using Hub.Repositories.RouteAssignments;
+using Hub.Repositories.ActivityTracking;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hub.Repositories.ActivityResults;
 
 /// <summary>Lista asignaciones individuales autorizadas de ruta y directas para un negocio.</summary>
 public sealed class StudentActivityAssignmentQuery(HubDbContext db, IEnumerable<IAssignmentBusinessContextSource> sources,
-    BusinessAuthorizationService authorization, ITransactionalSecurityEventWriter audit, IClock clock, IActivityResultSessionValidator sessions) : IStudentActivityAssignmentQuery
+    BusinessAuthorizationService authorization, ITransactionalSecurityEventWriter audit, IClock clock, IActivityResultSessionValidator sessions,
+    SqlActivityTrackingResultsSource trackingResults) : IStudentActivityAssignmentQuery
 {
     public async Task<StudentActivityAssignmentQueryResult> FindAsync(Guid actorId, Guid studentId, int offset, int limit, CancellationToken token)
     {
@@ -56,8 +59,10 @@ public sealed class StudentActivityAssignmentQuery(HubDbContext db, IEnumerable<
                 CriterionState = result == null ? null : result.CriterionState, IsComplete = result != null && result.IsComplete })
             .Skip(offset).Take(limit + 1).ToArrayAsync(token);
         var slice = ActivityResultPaging.Create(records, offset, limit);
+        var tracking = await trackingResults.ReadWithinTransactionAsync(slice.Items.Select(row => row.Id).ToArray(), [], token);
         var items = slice.Items.Select(row => StudentActivityAssignmentProjection.Create(studentId,
-            new(row.Id, row.StudentId, row.ActivityId, row.Name, row.TypeName, row.Linked, row.Status == 0, row.CriterionState, row.IsComplete), canEdit)).ToArray();
+            new(row.Id, row.StudentId, row.ActivityId, row.Name, row.TypeName, row.Linked, row.Status == 0, row.CriterionState, row.IsComplete), canEdit)
+            with { ActivityState = ActivityTrackingProjection.Evaluation(row.Id, tracking).ActivityState.Value }).ToArray();
         if (!await sessions.IsValidAsync(actorId, token)) return new("session_invalid");
         await transaction.CommitAsync(token);
         return new("ok", new(items, slice.Offset, slice.Limit, slice.HasMore));
