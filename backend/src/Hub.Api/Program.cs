@@ -72,6 +72,10 @@ builder.Services.AddScoped<ReportAuthorization>();
 builder.Services.AddScoped<ActivityTrackingReportService>();
 builder.Services.AddScoped<IIndividualAssignmentQuery, StudentActivityResultsReportQuery>();
 builder.Services.AddScoped<IIndividualResultsSource, StudentActivityResultsValuesSource>();
+builder.Services.AddScoped(services => new StudentRouteProgressReportService(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<ReportAuthorization>(), services.GetRequiredService<IRouteProgressSource>(),
+    services.GetRequiredService<ICoordinationReferenceService>(), services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"]));
 builder.Services.AddScoped(services => new StudentActivityResultsReportService(
     services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
     services.GetRequiredService<ReportAuthorization>(), services.GetRequiredService<IIndividualAssignmentQuery>(),
