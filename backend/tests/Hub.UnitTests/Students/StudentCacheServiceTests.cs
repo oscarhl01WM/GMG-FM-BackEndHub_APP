@@ -387,6 +387,7 @@ public sealed class StudentCacheServiceTests
     {
         public Dictionary<Guid, StudentCrmCacheRecord> Profiles { get; } = [];
         public int ProfileReadCalls { get; private set; }
+        public int WorkReadCalls { get; private set; }
         public Dictionary<(string Kind, string Key), StudentCacheRefreshRequest> Work { get; } = [];
         public Dictionary<Guid, StudentCrmOwnerLookupRecord> Lookups { get; } = [];
         public Dictionary<Guid, StudentOwnerLookupTarget> Targets { get; } = [];
@@ -399,9 +400,12 @@ public sealed class StudentCacheServiceTests
         }
         public Task<bool> EnqueueAsync(string kind, string key, int capacity, DateTimeOffset now, CancellationToken ct)
         { Enqueued.Add((kind, key)); return Task.FromResult(true); }
-        public Task<IReadOnlyDictionary<string, StudentCacheRefreshRequest>> ReadLatestWorkAsync(string kind, IReadOnlyList<string> keys, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyDictionary<string, StudentCacheRefreshRequest>>(Work.Where(x => x.Key.Kind == kind && keys.Contains(x.Key.Key))
+        public Task<IReadOnlyDictionary<string, StudentCacheRefreshRequest>> ReadLatestWorkAsync(string kind, IReadOnlyList<string> keys, CancellationToken ct)
+        {
+            WorkReadCalls++;
+            return Task.FromResult<IReadOnlyDictionary<string, StudentCacheRefreshRequest>>(Work.Where(x => x.Key.Kind == kind && keys.Contains(x.Key.Key))
                 .ToDictionary(x => x.Key.Key, x => x.Value));
+        }
         public Task<StudentCrmOwnerCacheRecord?> FindOwnerAsync(string id, CancellationToken ct) => Task.FromResult(Owners.GetValueOrDefault(id));
         public Task<IReadOnlyDictionary<string, StudentCrmOwnerCacheRecord>> ReadOwnersAsync(IReadOnlyList<string> ids, CancellationToken ct) =>
             Task.FromResult<IReadOnlyDictionary<string, StudentCrmOwnerCacheRecord>>(Owners.Where(x => ids.Contains(x.Key)).ToDictionary());

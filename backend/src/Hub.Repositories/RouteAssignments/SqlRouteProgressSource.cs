@@ -5,29 +5,46 @@ using Hub.Business.RouteAssignments;
 using Hub.Models.RouteAssignments;
 using Hub.Repositories.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Hub.Repositories.RouteAssignments;
 
 /// <summary>Lee una instantánea coherente de rutas y resultados para negocios autorizados.</summary>
 public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizationService authorization,
     IActivityResultSessionValidator sessions, ISyncCapabilityStateReader capability, ISyncEvidenceReader evidence)
-    : IRouteProgressSource
+    : IRouteProgressSource, IRouteProgressSnapshotSource
 {
     /// <summary>La indisponibilidad de datos o de la guardia nunca se interpreta como ausencia de resultados.</summary>
-    public async Task<IReadOnlyDictionary<Guid, RouteProgressSummary>> ReadAsync(Guid actorId,
-        IReadOnlyCollection<Guid> studentIds, CancellationToken cancellationToken)
+    public Task<IReadOnlyDictionary<Guid, RouteProgressSummary>> ReadAsync(Guid actorId,
+        IReadOnlyCollection<Guid> studentIds, CancellationToken cancellationToken) =>
+        ReadCoreAsync(actorId, studentIds, false, cancellationToken);
+
+    public Task<IReadOnlyDictionary<Guid, RouteProgressSummary>> ReadForSnapshotAsync(Guid actorId,
+        IReadOnlyCollection<Guid> studentIds, CancellationToken cancellationToken) =>
+        ReadCoreAsync(actorId, studentIds, true, cancellationToken);
+
+    private async Task<IReadOnlyDictionary<Guid, RouteProgressSummary>> ReadCoreAsync(Guid actorId,
+        IReadOnlyCollection<Guid> studentIds, bool inSnapshot, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(studentIds);
         var ids = studentIds.Where(id => id != Guid.Empty).Distinct().ToArray();
         if (ids.Length == 0) return new Dictionary<Guid, RouteProgressSummary>();
         if (actorId == Guid.Empty) throw new UnauthorizedAccessException();
-        if (!db.Database.IsSqlServer() || db.Database.CurrentTransaction is not null) return Unavailable(ids);
+        if (inSnapshot)
+        {
+            var current = db.Database.CurrentTransaction;
+            if (!db.Database.IsSqlServer() || current is null ||
+                current.GetDbTransaction().IsolationLevel != IsolationLevel.Serializable)
+                throw new InvalidOperationException("La captura de avance requiere una transacción SQL serializable.");
+        }
+        else if (!db.Database.IsSqlServer() || db.Database.CurrentTransaction is not null) return Unavailable(ids);
 
         var authorizationVerified = false;
         try
         {
             // El bloqueo por negocio coordina la lectura con los escritores existentes sin exigir SNAPSHOT en el ambiente.
-            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            await using var transaction = inSnapshot ? null :
+                await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var actorExists = await SqlRouteAuthorizationLocks.AcquireAsync(db, actorId, [], cancellationToken);
             if (!actorExists || !await sessions.IsValidAsync(actorId, cancellationToken)) throw new UnauthorizedAccessException();
             var decisions = await authorization.EvaluateReadBatchForTransactionAsync(ids.Select(id =>
@@ -142,7 +159,7 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
             authorizationVerified = false;
             if (!await sessions.IsValidAsync(actorId, cancellationToken)) throw new UnauthorizedAccessException();
             authorizationVerified = true;
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             return output;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
@@ -150,6 +167,8 @@ public sealed class SqlRouteProgressSource(HubDbContext db, BusinessAuthorizatio
         catch (Exception exception)
         {
             if (!authorizationVerified) throw new UnauthorizedAccessException("No se pudo verificar el acceso a los indicadores.", exception);
+            // La exportación no debe convertir un error de lectura en un archivo parcial.
+            if (inSnapshot) throw;
             // No convertir una falla de transacción, guardia o lectura en ausencia de datos.
             return Unavailable(ids);
         }

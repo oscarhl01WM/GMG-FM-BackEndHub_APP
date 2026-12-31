@@ -8,7 +8,21 @@ namespace Hub.Business.Reports;
 public sealed class ActivityTrackingReportService(IStudentDirectoryRepository students, StudentCacheService cache,
     ReportAuthorization authorization, IActivityTrackingReportQuery query, ICoordinationReferenceService coordinationReferences)
 {
-    public async Task<ReportPage> ListAsync(Guid actorId, ActivityTrackingReportParameters request, CancellationToken cancellationToken)
+    public Task<ReportPage> ListAsync(Guid actorId, ActivityTrackingReportParameters request, CancellationToken cancellationToken) =>
+        ListCoreAsync(actorId, request, false, null, cancellationToken);
+
+    public Task<ReportPage> ListForExportAsync(Guid actorId, ActivityTrackingReportParameters request, CancellationToken cancellationToken) =>
+        ListCoreAsync(actorId, request, true, null, cancellationToken);
+
+    public Task<ReportPage> ListForExportAsync(Guid actorId, ActivityTrackingReportParameters request,
+        IReadOnlySet<Guid> authorizedBusinesses, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorizedBusinesses);
+        return ListCoreAsync(actorId, request, true, authorizedBusinesses, cancellationToken);
+    }
+
+    private async Task<ReportPage> ListCoreAsync(Guid actorId, ActivityTrackingReportParameters request,
+        bool forExport, IReadOnlySet<Guid>? authorizedBusinesses, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Page < 1 || request.PageSize is not (10 or 25 or 50) ||
@@ -24,7 +38,7 @@ public sealed class ActivityTrackingReportService(IStudentDirectoryRepository st
                 ?? throw new ArgumentException("Coordinación inválida.");
         var references = await students.ListAsync(cancellationToken);
         var permitted = (await authorization.AuthorizeAsync(actorId, references.Select(item => item.Id).ToArray(), cancellationToken)).ToHashSet();
-        var readable = references.Where(item => permitted.Contains(item.Id)).ToArray();
+        var readable = references.Where(item => permitted.Contains(item.Id) && (authorizedBusinesses is null || authorizedBusinesses.Contains(item.Id))).ToArray();
         var cached = await cache.ReadAsync(readable.Select(item => item.Id).ToArray(), cancellationToken, StudentCacheReadScope.Report);
         if (cached.Pending) throw new StudentCachePendingException();
         if (cached.Unavailable) throw new StudentCacheUnavailableException();
@@ -52,7 +66,7 @@ public sealed class ActivityTrackingReportService(IStudentDirectoryRepository st
         var totalRows = matching.Length;
         var totalPages = (int)Math.Ceiling(totalRows / (double)request.PageSize);
         var offset = (long)(request.Page - 1) * request.PageSize;
-        var page = offset >= totalRows ? [] : matching.Skip((int)offset).Take(request.PageSize).ToArray();
+        var page = forExport ? matching : offset >= totalRows ? [] : matching.Skip((int)offset).Take(request.PageSize).ToArray();
         var routes = snapshot.Versions.GroupBy(version => version.RouteId)
             .Select(group => new ReportIdOption(group.Key, group.OrderByDescending(version => version.Number)
                 .ThenBy(version => version.VersionId).First().Name))

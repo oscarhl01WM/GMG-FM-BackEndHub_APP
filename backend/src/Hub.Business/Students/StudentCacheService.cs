@@ -32,17 +32,29 @@ public sealed class StudentCacheService
         this.capacity = capacity;
     }
 
-    public async Task<StudentCacheReadResult> ReadAsync(IReadOnlyList<Guid> authorizedIds, CancellationToken cancellationToken,
-        StudentCacheReadScope scope = StudentCacheReadScope.Profile)
+    public Task<StudentCacheReadResult> ReadAsync(IReadOnlyList<Guid> authorizedIds, CancellationToken cancellationToken,
+        StudentCacheReadScope scope = StudentCacheReadScope.Profile) =>
+        ReadCoreAsync(authorizedIds, cancellationToken, scope, true);
+
+    /// <summary>Lee la caché sin encolar refrescos dentro de una captura transaccional.</summary>
+    public Task<StudentCacheReadResult> ReadForSnapshotAsync(IReadOnlyList<Guid> authorizedIds, CancellationToken cancellationToken,
+        StudentCacheReadScope scope = StudentCacheReadScope.Profile) =>
+        ReadCoreAsync(authorizedIds, cancellationToken, scope, false);
+
+    private async Task<StudentCacheReadResult> ReadCoreAsync(IReadOnlyList<Guid> authorizedIds, CancellationToken cancellationToken,
+        StudentCacheReadScope scope, bool scheduleRefresh)
     {
         ArgumentNullException.ThrowIfNull(authorizedIds);
         var ids = authorizedIds.Distinct().ToArray();
         var now = clock.GetUtcNow();
         var cached = await repository.ReadProfilesAsync(ids, cancellationToken);
         var missing = ids.Where(id => !cached.TryGetValue(id, out var profile) || !Usable(profile, scope)).ToArray();
-        var work = await repository.ReadLatestWorkAsync("student", missing.Select(Key).ToArray(), cancellationToken);
+        // La captura no consulta la cola: los refrescos se preparan antes de la transacción.
+        IReadOnlyDictionary<string, StudentCacheRefreshRequest> work = scheduleRefresh
+            ? await repository.ReadLatestWorkAsync("student", missing.Select(Key).ToArray(), cancellationToken)
+            : new Dictionary<string, StudentCacheRefreshRequest>();
         var sweepPending = false;
-        if (missing.Length > 0)
+        if (scheduleRefresh && missing.Length > 0)
         {
             var sweep = await repository.ReadLatestWorkAsync("sweep", ["all"], cancellationToken);
             sweepPending = sweep.TryGetValue("all", out var existingSweep) &&
@@ -51,8 +63,8 @@ public sealed class StudentCacheService
         var pending = false;
         var failed = false;
         var unsignaledCount = missing.Count(id => !work.TryGetValue(Key(id), out var item) || CanRetry(item, now));
-        bool? bulkSignal = sweepPending ? true : null;
-        if (!sweepPending && unsignaledCount > SweepThreshold)
+        bool? bulkSignal = sweepPending ? true : scheduleRefresh ? null : false;
+        if (!sweepPending && unsignaledCount > SweepThreshold && scheduleRefresh)
             bulkSignal = await repository.EnqueueAsync("sweep", "all", capacity, now, cancellationToken);
         if (bulkSignal == true) sweepPending = true;
         foreach (var id in missing)
@@ -125,13 +137,13 @@ public sealed class StudentCacheService
                 .Any(failure => failure is { } at && at <= now && now - at < FailureBackoff);
             if ((staleDeal || staleContact || stalePeriod) && !recentFailure) refresh.Add(id);
         }
-        if (missing.Length == 0 && (missingOwners.Count > 0 || refresh.Count > 0))
+        if (scheduleRefresh && missing.Length == 0 && (missingOwners.Count > 0 || refresh.Count > 0))
         {
             var sweep = await repository.ReadLatestWorkAsync("sweep", ["all"], cancellationToken);
             if (sweep.TryGetValue("all", out var activeSweep) &&
                 activeSweep.State is StudentCacheWorkState.Pending or StudentCacheWorkState.Running) bulkSignal = true;
         }
-        if (missingOwners.Count > SweepThreshold && bulkSignal != true)
+        if (missingOwners.Count > SweepThreshold && bulkSignal != true && scheduleRefresh)
             bulkSignal = await repository.EnqueueAsync("sweep", "all", capacity, now, cancellationToken);
         foreach (var id in missingOwners)
         {
@@ -139,9 +151,9 @@ public sealed class StudentCacheService
             else failed = true;
         }
         refresh = refresh.Distinct().ToList();
-        if (bulkSignal != true && refresh.Count > SweepThreshold)
+        if (bulkSignal != true && refresh.Count > SweepThreshold && scheduleRefresh)
             await repository.EnqueueAsync("sweep", "all", capacity, now, cancellationToken);
-        else if (bulkSignal != true)
+        else if (bulkSignal != true && scheduleRefresh)
             foreach (var id in refresh) await SignalAsync(id, now, cancellationToken);
         var hasUsableData = available.Values.Any(profile => profile.DealState == StudentCacheComponentState.Available &&
             (scope != StudentCacheReadScope.Directory || IsListedState(profile.State)));

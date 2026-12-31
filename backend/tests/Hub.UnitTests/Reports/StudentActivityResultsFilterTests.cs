@@ -125,6 +125,63 @@ public sealed class StudentActivityResultsFilterTests
         Assert.Null(f.ResultSource.LastIds);
     }
 
+    [Fact]
+    public async Task ExportFetchesResultsForEveryFilteredRowAcrossPages()
+    {
+        var f = new Fixture();
+        for (var i = 0; i < 27; i++) f.Add("Activo", "2025", "Curso", false);
+        f.Add("Egresado", "2024", "Otro", false);
+        var page = await f.Read(new() { Page = 1, PageSize = 25 });
+        f.ResultSource.Batches.Clear();
+        var export = await f.Export(new() { Page = 2, PageSize = 25 });
+        Assert.Equal(25, page.Items.Count);
+        Assert.Equal(27, export.Items.Count);
+        Assert.Equal(new[] { 25, 2 }, f.ResultSource.Batches.Select(batch => batch.Length));
+        Assert.Equal(export.Items.Select(item => item.RowId).Order(), f.ResultSource.Batches.SelectMany(batch => batch).Order());
+        Assert.Equal(page.Items.Select(item => item.RowId), export.Items.Take(25).Select(item => item.RowId));
+    }
+
+    [Fact]
+    public async Task ExportDetectsUnavailableResultsOutsideTheDisplayedPage()
+    {
+        var f = new Fixture();
+        var ids = Enumerable.Range(0, 27).Select(_ => f.Add("Activo", "2025", "Curso", false).AssignmentId).ToArray();
+        var page = await f.Read(new() { Page = 1, PageSize = 25 });
+        f.ResultSource.MissingId = ids.Except(page.Items.Select(item => item.RowId)).First();
+        var export = await f.Export(new() { Page = 1, PageSize = 25 });
+        Assert.True(export.DataStatus.Partial);
+        Assert.Equal(27, export.Items.Count);
+        Assert.Equal("unavailable", Assert.Single(export.Items, item => item.RowId == f.ResultSource.MissingId).Result.State);
+    }
+
+    [Fact]
+    public async Task ExportPropagatesResultSourceFailuresRatherThanWritingPartialData()
+    {
+        var f = new Fixture();
+        f.Add("Activo", "2025", "Curso", false);
+        f.ResultSource.Fail = true;
+        Assert.True((await f.Read(new())).DataStatus.Partial);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Export(new()));
+    }
+
+    [Fact]
+    public async Task IncludesExistingProfileIdentityFieldsForAuthorizedBusiness()
+    {
+        var f = new Fixture();
+        var assignment = f.Add("Activo", "2025", "Curso", false);
+        f.SetIdentity(assignment.StudentId);
+        var row = Assert.Single((await f.Read(new())).Items);
+        Assert.Equal("Ana", row.FirstName?.Value);
+        Assert.Equal("Pérez", row.LastName?.Value);
+        Assert.Equal("ana@example.invalid", row.Email?.Value);
+        Assert.Equal("88889999", row.Phone?.Value);
+        Assert.Equal(assignment.StudentId.ToString(), row.LocalStudentId?.Value);
+        Assert.Equal(assignment.StudentId.ToString(), row.HubspotDealId?.Value);
+        Assert.Equal(assignment.StudentId.ToString(), row.HubspotContactId?.Value);
+        Assert.Equal("0", row.AssociationGeneration?.Value);
+        Assert.Equal("pipeline", row.Pipeline?.Value);
+    }
+
     private sealed class Fixture
     {
         private readonly CoordinationBusinessAuthorizationTests.Fixture accounts = new();
@@ -147,6 +204,13 @@ public sealed class StudentActivityResultsFilterTests
                 route ? Guid.NewGuid() : null, route ? "Ruta" : null, route ? 1 : null);
             rows.Add(row); return row;
         }
+        public void SetIdentity(Guid id)
+        {
+            store.Profiles[id].FirstName = "Ana";
+            store.Profiles[id].LastName = "Pérez";
+            store.Profiles[id].Email = "ana@example.invalid";
+            store.Profiles[id].Phone = "88889999";
+        }
         public void MarkExcluded(TrackingAssignment row) => store.Profiles[row.StudentId].DealState = StudentCacheComponentState.Excluded;
         public void AddUnavailableRoute()
         {
@@ -157,6 +221,10 @@ public sealed class StudentActivityResultsFilterTests
             new Directory(references), new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
             new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
             new Query(rows), ResultSource, new References(), pipelineId).ListAsync(actor, request, default);
+        public Task<StudentActivityResultsPage> Export(StudentActivityResultsRequest request) => new StudentActivityResultsReportService(
+            new Directory(references), new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
+            new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
+            new Query(rows), ResultSource, new References(), "pipeline").ListForExportAsync(actor, request, default);
     }
     private sealed class Directory(IReadOnlyList<StudentReference> refs) : IStudentDirectoryRepository
     {
@@ -170,10 +238,15 @@ public sealed class StudentActivityResultsFilterTests
     public sealed class Results : IIndividualResultsSource
     {
         public Guid[]? LastIds { get; private set; }
+        public List<Guid[]> Batches { get; } = [];
+        public bool Fail { get; set; }
+        public Guid? MissingId { get; set; }
         public Task<IReadOnlyDictionary<Guid, IndividualResult>> ReadAsync(IReadOnlyList<Guid> ids, CancellationToken token)
         {
             LastIds = ids.ToArray();
-            return Task.FromResult<IReadOnlyDictionary<Guid, IndividualResult>>(ids.ToDictionary(x => x, _ => new IndividualResult(
+            Batches.Add(LastIds);
+            if (Fail) throw new InvalidOperationException("Falla sintética");
+            return Task.FromResult<IReadOnlyDictionary<Guid, IndividualResult>>(ids.Where(x => x != MissingId).ToDictionary(x => x, _ => new IndividualResult(
                 new("available", "pending"), new("available", "complete"), new("available", "not_completed"), new("missing"),
                 new("available", []), new("available", []))));
         }
