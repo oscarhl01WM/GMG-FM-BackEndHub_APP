@@ -57,13 +57,25 @@ public sealed class StudentHistoryServiceTests
     [Fact]
     public async Task PreservesAssignmentHistoryWhenGradeAccessIsDenied()
     {
-        var service = new StudentHistoryService(new Assignments(), new Grades("permission_denied", null));
+        var service = new StudentHistoryService(new Assignments(), new Grades("grade_permission_denied", null));
         var response = await service.FindAsync(Actor, Student, new(null, null, null, null, null, 0, 1), default);
         Assert.Equal("ok", response.Code);
         Assert.True(response.Page!.GradesRestricted);
         Assert.True(response.Page.HasMore);
         Assert.Single(response.Page.Items);
         Assert.DoesNotContain(response.Page.Items, x => x.Kind == "grade");
+    }
+
+    [Theory]
+    [InlineData("permission_denied")]
+    [InlineData("session_invalid")]
+    [InlineData("authorization_unavailable")]
+    public async Task DoesNotReturnPreviouslyReadEventsWhenAccessIsLost(string denial)
+    {
+        var service = new StudentHistoryService(new Assignments(), new Grades(denial, null));
+        var response = await service.FindAsync(Actor, Student, new(null, null, null, null, null, 0, 20), default);
+        Assert.Equal(denial, response.Code);
+        Assert.Null(response.Page);
     }
 
     [Fact]

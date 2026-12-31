@@ -34,6 +34,15 @@ public sealed class StudentHistoryControllerTests
         Assert.Equal(status, result.StatusCode);
     }
 
+    [Fact]
+    public async Task ReturnsForbiddenWhenAccessIsRevokedAfterAssignmentRead()
+    {
+        var controller = Controller(new StudentHistoryService(new Assignments("ok"), new Grades("permission_denied")), Guid.NewGuid());
+        var result = Assert.IsType<ObjectResult>(await controller.Get(Guid.NewGuid(), null, null, null, null, null));
+        Assert.Equal(403, result.StatusCode);
+        Assert.IsNotType<StudentHistoryPage>(result.Value);
+    }
+
     private static StudentHistoryController Controller(StudentHistoryService service, Guid? actor)
     {
         var identity = actor is null ? new ClaimsIdentity() : new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, actor.Value.ToString())], "test");
@@ -49,8 +58,8 @@ public sealed class StudentHistoryControllerTests
             return Task.FromResult(new StudentActivityAssignmentsResult(code, [], []));
         }
     }
-    private sealed class Grades : IStudentGradeRevisionsQuery
+    private sealed class Grades(string code = "ok") : IStudentGradeRevisionsQuery
     {
-        public Task<StudentGradeRevisionsResult> FindAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken) => Task.FromResult(new StudentGradeRevisionsResult("ok", []));
+        public Task<StudentGradeRevisionsResult> FindAsync(Guid actorId, Guid studentId, CancellationToken cancellationToken) => Task.FromResult(new StudentGradeRevisionsResult(code, code == "ok" ? [] : null));
     }
 }

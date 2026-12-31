@@ -36,15 +36,27 @@ public sealed class StudentGradeRevisionsQuery(HubDbContext db, IEnumerable<IAss
         business = (await SqlRouteAuthorizationLocks.RevalidateOwnersAsync(db, [business], cancellationToken))[0];
         var read = await authorization.EvaluateReadForTransactionAsync(new(actorId, ProtectedBusinessAction.Read,
             studentId, business.State, business.OwnerAccountId, null, "Student"), cancellationToken);
-        if (!read.Allowed || owner != business.OwnerAccountId || !await historyAuthorization.CanReadAsync(actorId, business, cancellationToken))
+        async Task<StudentGradeRevisionsResult> DeniedAsync(string code)
         {
             audit.Stage(new SecurityEvent(actorExists ? actorId : null, SecurityEventAction.BusinessReadDenied,
                 SecurityEventOutcome.Denied, clock.UtcNow.ToUniversalTime())
-            { TargetType = "Student", TargetId = studentId.ToString("D"), AuthorizationBasis = AuthorizationBasis.Denied, Reason = "GradeHistoryDenied" });
+            { TargetType = "Student", TargetId = studentId.ToString("D"), AuthorizationBasis = AuthorizationBasis.Denied,
+                Reason = code == "grade_permission_denied" ? "GradeHistoryDenied" : "StudentHistoryDenied" });
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            return new("permission_denied");
+            return new(code);
         }
+        async Task<StudentGradeRevisionsResult> GradeDeniedAsync()
+        {
+            if (!await sessions.IsValidAsync(actorId, cancellationToken)) return new("session_invalid");
+            var currentRead = await authorization.EvaluateReadForTransactionAsync(new(actorId, ProtectedBusinessAction.Read,
+                studentId, business.State, business.OwnerAccountId, null, "Student"), cancellationToken);
+            if (!currentRead.Allowed) return await DeniedAsync("permission_denied");
+            if (!await sessions.IsValidAsync(actorId, cancellationToken)) return new("session_invalid");
+            return await DeniedAsync("grade_permission_denied");
+        }
+        if (!read.Allowed || owner != business.OwnerAccountId) return await DeniedAsync("permission_denied");
+        if (!await historyAuthorization.CanReadAsync(actorId, business, cancellationToken)) return await GradeDeniedAsync();
         var records = await (from revision in db.ActivityResultRevisions.AsNoTracking()
             join result in db.ActivityResults.AsNoTracking() on revision.ResultId equals result.Id
             join assignment in db.ActivityAssignments.AsNoTracking() on result.AssignmentId equals assignment.Id
@@ -59,15 +71,7 @@ public sealed class StudentGradeRevisionsQuery(HubDbContext db, IEnumerable<IAss
                 row.Revision.Id, row.Revision.ActorId, row.Revision.CreatedAtUtc,
                 JsonSerializer.Deserialize<ActivityResultValues>(row.Revision.Values, JsonOptions)
                     ?? throw new InvalidOperationException("La revisión no contiene valores válidos."), row.ActorLabel))).ToArray();
-        if (!await historyAuthorization.CanReadAsync(actorId, business, cancellationToken))
-        {
-            audit.Stage(new SecurityEvent(actorExists ? actorId : null, SecurityEventAction.BusinessReadDenied,
-                SecurityEventOutcome.Denied, clock.UtcNow.ToUniversalTime())
-            { TargetType = "Student", TargetId = studentId.ToString("D"), AuthorizationBasis = AuthorizationBasis.Denied, Reason = "GradeHistoryDenied" });
-            await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return new("permission_denied");
-        }
+        if (!await historyAuthorization.CanReadAsync(actorId, business, cancellationToken)) return await GradeDeniedAsync();
         if (!await sessions.IsValidAsync(actorId, cancellationToken)) return new("session_invalid");
         await transaction.CommitAsync(cancellationToken);
         return new("ok", items);

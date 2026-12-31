@@ -30,7 +30,7 @@ public sealed class StudentHistoryService(IStudentActivityAssignmentsQuery assig
         var source = await assignments.FindAsync(actorId, studentId, token);
         if (source.Code != "ok" || source.Assignments is null || source.RouteAssignments is null) return new(source.Code == "ok" ? "unavailable" : source.Code);
         var gradeSource = await grades.FindAsync(actorId, studentId, token);
-        var restricted = gradeSource.Code == "permission_denied";
+        var restricted = gradeSource.Code == "grade_permission_denied";
         if (!restricted && (gradeSource.Code != "ok" || gradeSource.Items is null)) return new(gradeSource.Code == "ok" ? "unavailable" : gradeSource.Code);
         var events = new List<StudentHistoryEvent>();
         events.AddRange(source.RouteAssignments.Select(x => new StudentHistoryEvent($"route-{x.RouteAssignmentId}", "route", x.RouteName, null, null, x.AssignedAtUtc, x.AssignedBy)));
