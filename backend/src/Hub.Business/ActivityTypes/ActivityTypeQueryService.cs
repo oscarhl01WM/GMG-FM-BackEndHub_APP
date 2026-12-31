@@ -7,11 +7,11 @@ namespace Hub.Business.ActivityTypes;
 public sealed record ActivityTypeSummary(Guid Id, string Name, string InternalName, string PropertyType);
 public sealed record ActivityOptionView(string Value, string Label, bool Hidden);
 public sealed record SpecialPropertyView(Guid Id, string Name, string PropertyType, bool IsLocal,
-    bool IsRequiredForCompletion, string? InternalName, IReadOnlyList<ActivityOptionView>? Options);
+    bool IsRequiredForCompletion, string? InternalName, IReadOnlyList<ActivityOptionView>? Options, bool IsNameCustomized = false);
 public sealed record ActivityTypeTemplateView(int SchemaVersion, IReadOnlyList<SpecialPropertyView> SpecialProperties);
 public sealed record ActivityTypeDetail(Guid Id, string Name, string InternalName, string PropertyType,
     IReadOnlyList<SpecialPropertyView> SpecialProperties, IReadOnlyList<ActivityCriterion> DefaultCriteria,
-    string Version, bool IsPlaceholder = false)
+    string Version, bool IsPlaceholder = false, string? Description = null)
 {
     public ActivityCriterion? DefaultCriterion => DefaultCriteria.FirstOrDefault();
     public ActivityTypeTemplateView TypeTemplate => new(1, SpecialProperties);
@@ -31,7 +31,7 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
         var item = await repository.FindByIdAsync(id, cancellationToken);
         return item is null ? null : new(item.Id, item.Name, item.InternalName, item.PropertyType,
             ReadSpecialProperties(item.SpecialProperties), ReadCriteria(item.DefaultCriteria),
-            Convert.ToBase64String(item.Version), item.IsPlaceholder);
+            Convert.ToBase64String(item.Version), item.IsPlaceholder, item.Description);
     }
 
     public static IReadOnlyList<ActivityCriterion> ReadCriteria(string json)
@@ -62,7 +62,7 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
                 var type = ReadString(entry, "propertyType", true);
                 var isLocal = ReadBoolean(entry, "isLocal");
                 var isRequired = ReadBoolean(entry, "isRequiredForCompletion");
-                if (!ActivityType.IsSupportedPropertyType(type) || (isLocal && type is not ("text" or "textarea") &&
+                if (!ActivityType.IsSupportedPropertyType(type) || (isLocal && type is not ("text" or "textarea" or "phoneNumber") &&
                     !(allowActivityLocalSelections && type is "select" or "multiSelect")))
                     throw InvalidConfiguration();
 
@@ -87,7 +87,13 @@ public sealed class ActivityTypeQueryService(IActivityTypeRepository repository)
                     options = mapped;
                 }
                 if ((type is "select" or "multiSelect") && options is null) throw InvalidConfiguration();
-                result.Add(new(id, name, type, isLocal, isRequired, internalName, options));
+                var customized = entry.TryGetProperty("isNameCustomized", out var custom) && custom.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => throw InvalidConfiguration()
+                };
+                result.Add(new(id, name, type, isLocal, isRequired, internalName, options, customized));
             }
             return result;
         }

@@ -34,6 +34,8 @@ public sealed class ActivityType
 
     public Guid Id { get; private set; }
     public string Name { get; private set; } = null!;
+    public bool IsNameCustomized { get; private set; }
+    public string? Description { get; private set; }
     public string InternalName { get; private set; } = null!;
     public string PropertyType { get; private set; } = null!;
     public string NormalizedName { get; private set; } = null!;
@@ -54,6 +56,14 @@ public sealed class ActivityType
 
     /// <summary>Actualiza la indicación de uso futuro en rutas.</summary>
     public void UpdatePlaceholder(bool value) => IsPlaceholder = value;
+    /// <summary>Conserva la procedencia del nombre definido durante la creación.</summary>
+    public void SetNameCustomized(bool value) => IsNameCustomized = value;
+    /// <summary>Actualiza la descripción opcional del tipo.</summary>
+    public void UpdateDescription(string? value)
+    {
+        if (value is { Length: > 250 }) throw new ArgumentException("La descripción supera 250 caracteres.", nameof(value));
+        Description = value;
+    }
     public string DefaultCriteria { get; private set; } = "[]";
     public long ActivitySyncGeneration { get; private set; }
     public byte[] Version { get; private set; } = [];

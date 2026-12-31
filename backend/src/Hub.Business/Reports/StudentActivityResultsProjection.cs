@@ -20,7 +20,7 @@ public static class StudentActivityResultsProjection
                 ? JsonSerializer.Deserialize<ActivityResultValues>(storedValues ?? throw new InvalidOperationException(), Options)
                     ?? throw new InvalidOperationException()
                 : ActivityResultValueFactory.Empty(configuration);
-            var evaluated = ActivityResultEvaluator.Evaluate(configuration, values, values);
+            var evaluated = ActivityResultEvaluator.Evaluate(configuration, values, values, allowHistoricalInvalidPhone: true);
             var criterion = evaluated.CriterionState switch
             {
                 "passed" => "approved", "failed" => "failed", "pending" => "pending", "in_progress" => "in_progress",

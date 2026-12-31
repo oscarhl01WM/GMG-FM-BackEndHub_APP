@@ -212,6 +212,8 @@ public sealed class HubDbContext(DbContextOptions<HubDbContext> options) : DbCon
         });
         activityType.HasKey(x => x.Id);
         activityType.Property(x => x.Name).IsRequired();
+        activityType.Property(x => x.Description).HasMaxLength(250);
+        activityType.Property(x => x.IsNameCustomized).HasDefaultValue(false);
         activityType.Property(x => x.InternalName).IsRequired();
         activityType.Property(x => x.PropertyType).HasMaxLength(32).IsRequired();
         activityType.Property(x => x.TypeTemplate).IsRequired();

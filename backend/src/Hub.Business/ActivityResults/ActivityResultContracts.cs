@@ -92,7 +92,7 @@ public interface IActivitySendAvailability
 }
 public sealed record ActivitySendOperationView(Guid OperationId, string State, string ResultVersion, string? FailureCode, bool IsRequester);
 public sealed record ActivityResultQueryResult(string Code, ActivityResultDetail? Detail = null, ActivityResultEvaluation? Evaluation = null,
-    ActivitySendOperationView? Operation = null, bool ContentAlreadySynced = false);
+    ActivitySendOperationView? Operation = null, bool ContentAlreadySynced = false, Guid? FieldId = null);
 [System.Text.Json.Serialization.JsonUnmappedMemberHandling(System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow)]
 public sealed record ActivityResultProposal([property: System.Text.Json.Serialization.JsonRequired] string Version, [property: System.Text.Json.Serialization.JsonRequired] ActivityResultValues Values, bool CorrectionConfirmed);
 

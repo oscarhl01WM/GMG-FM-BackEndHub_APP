@@ -92,7 +92,7 @@ public sealed class ActivityTypesController(CreateActivityTypeService create, Ac
         try { version = Convert.FromBase64String(request.Version); }
         catch (FormatException) { return BadRequest(new { code = "invalid_input", message = "Versión no válida." }); }
         if (version.Length != 8) return BadRequest(new { code = "invalid_input", message = "Versión no válida." });
-        var result = await create.UpdateConfigurationAsync(id, version, request.TypeTemplate, request.DefaultCriterion, request.IsPlaceholder.Value, cancellationToken);
+        var result = await create.UpdateConfigurationAsync(id, version, request.TypeTemplate, request.DefaultCriterion, request.IsPlaceholder.Value, cancellationToken, request.Description);
         return result switch
         {
             ActivityTypeCreateStatus.Created => NoContent(),
@@ -117,4 +117,4 @@ public sealed class ActivityTypesController(CreateActivityTypeService create, Ac
 }
 
 
-public sealed record UpdateActivityTypeConfigurationRequest(string? Version, TypeTemplateRequest? TypeTemplate, ActivityCriterion? DefaultCriterion, bool? IsPlaceholder);
+public sealed record UpdateActivityTypeConfigurationRequest(string? Version, TypeTemplateRequest? TypeTemplate, ActivityCriterion? DefaultCriterion, bool? IsPlaceholder, string? Description = null);

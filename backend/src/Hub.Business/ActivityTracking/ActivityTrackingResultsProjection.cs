@@ -23,7 +23,7 @@ public static class ActivityTrackingResultsProjection
                     ?? throw new InvalidOperationException()
                 : ActivityResultValueFactory.Empty(configuration);
             // Los valores guardados se comparan consigo mismos para conservar opciones históricas ocultas.
-            var evaluated = ActivityResultEvaluator.Evaluate(configuration, values, values);
+            var evaluated = ActivityResultEvaluator.Evaluate(configuration, values, values, allowHistoricalInvalidPhone: true);
             var state = evaluated.CriterionState switch
             {
                 "passed" => "approved", "failed" => "failed", "in_progress" => "in_progress", "pending" => "pending",

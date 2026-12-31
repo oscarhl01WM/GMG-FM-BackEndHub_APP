@@ -8,6 +8,50 @@ namespace Hub.UnitTests.ActivityTypes;
 
 public sealed class CreateActivityTypeTests
 {
+    [Fact]
+    public async Task CreationStoresExplicitNameDescriptionAndLocalPhone()
+    {
+        var repository = new FakeRepository();
+        var service = new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found,
+            new("main", "Principal", "text", null))), repository);
+        var result = await service.CreateAsync(new() { InternalName = "main", CustomName = "Principal",
+            Description = new string('a', 250), SpecialProperties = [new() { IsLocal = true, Name = "Teléfono",
+                PropertyType = "phoneNumber", IsRequiredForCompletion = true }] }, default);
+        Assert.Equal(ActivityTypeCreateStatus.Created, result.Status);
+        Assert.True(result.ActivityType!.IsNameCustomized);
+        Assert.Equal(250, result.ActivityType.Description!.Length);
+        Assert.Equal("phoneNumber", Assert.Single(ActivityTypeQueryService.ReadSpecialProperties(result.ActivityType.SpecialProperties)).PropertyType);
+    }
+
+    [Fact]
+    public async Task CreationRejectsLongDescriptionAndBlankCustomName()
+    {
+        var repository = new FakeRepository();
+        var service = new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.NotFound, null)), repository);
+        Assert.Equal(ActivityTypeCreateStatus.InvalidInput, (await service.CreateAsync(new() { InternalName = "main", Description = new string('a', 251) }, default)).Status);
+        Assert.Equal(ActivityTypeCreateStatus.InvalidInput, (await service.CreateAsync(new() { InternalName = "main", CustomName = " " }, default)).Status);
+    }
+
+    [Fact]
+    public async Task EditingPreservesCustomizedRemoteNameAndRejectsChangingItsType()
+    {
+        var propertyId = Guid.NewGuid();
+        var type = new ActivityType(Guid.NewGuid(), "Tipo", "main", "text",
+            [new(propertyId, "Personalizado", "text", false, false, "remote", null, true)]);
+        var repository = new FakeRepository { Item = type };
+        var service = new CreateActivityTypeService(new FakeReader(new(PropertyLookupStatus.Found,
+            new("remote", "Nombre remoto", "text", null))), repository);
+        var template = new TypeTemplateRequest { SpecialProperties = [new() { Id = propertyId, IsLocal = false,
+            InternalName = "remote", IsRequiredForCompletion = false }] };
+        Assert.Equal(ActivityTypeCreateStatus.Created, await service.UpdateConfigurationAsync(type.Id, [], template, null, false, default, "Descripción"));
+        var property = Assert.Single(ActivityTypeQueryService.ReadSpecialProperties(type.SpecialProperties));
+        Assert.Equal("Personalizado", property.Name);
+        Assert.True(property.IsNameCustomized);
+        Assert.Equal("Descripción", type.Description);
+        var changedName = new TypeTemplateRequest { SpecialProperties = [new() { Id = propertyId, IsLocal = false,
+            InternalName = "remote", IsRequiredForCompletion = false, CustomName = "Otro" }] };
+        Assert.Equal(ActivityTypeCreateStatus.InvalidInput, await service.UpdateConfigurationAsync(type.Id, [], changedName, null, false, default));
+    }
     [Theory]
     [InlineData("PROGRAMA")]
     [InlineData("Programa")]

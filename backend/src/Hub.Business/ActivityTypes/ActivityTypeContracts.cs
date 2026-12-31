@@ -9,6 +9,8 @@ public sealed class CreateActivityTypeRequest
 {
     [Required]
     public string? InternalName { get; init; }
+    public string? CustomName { get; init; }
+    public string? Description { get; init; }
 
     public IReadOnlyList<CreateSpecialPropertyRequest> SpecialProperties { get; init; } = [];
     public TypeTemplateRequest? TypeTemplate { get; init; }
@@ -35,6 +37,7 @@ public sealed class CreateSpecialPropertyRequest
     public string? InternalName { get; init; }
     public string? Name { get; init; }
     public string? PropertyType { get; init; }
+    public string? CustomName { get; init; }
 }
 
 public sealed record HubSpotPropertyMetadata(

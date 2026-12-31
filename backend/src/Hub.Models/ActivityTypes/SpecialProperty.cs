@@ -10,4 +10,5 @@ public sealed record SpecialProperty(
     [property: JsonPropertyName("isLocal")] bool IsLocal,
     [property: JsonPropertyName("isRequiredForCompletion")] bool IsRequiredForCompletion,
     [property: JsonPropertyName("internalName")] string? InternalName,
-    [property: JsonPropertyName("options")] IReadOnlyList<ActivityOption>? Options);
+    [property: JsonPropertyName("options")] IReadOnlyList<ActivityOption>? Options,
+    [property: JsonPropertyName("isNameCustomized")] bool IsNameCustomized = false);

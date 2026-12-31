@@ -17,7 +17,7 @@ public static class ActivityTrackingReportEvaluation
             var values = storedValues is null
                 ? ActivityResultValueFactory.Empty(configuration)
                 : JsonSerializer.Deserialize<ActivityResultValues>(storedValues, Options) ?? throw new InvalidOperationException();
-            return ActivityResultEvaluator.Evaluate(configuration, values, values).WouldComplete;
+            return ActivityResultEvaluator.Evaluate(configuration, values, values, allowHistoricalInvalidPhone: true).WouldComplete;
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or ArgumentException or
                                       NullReferenceException or KeyNotFoundException or FormatException or OverflowException)

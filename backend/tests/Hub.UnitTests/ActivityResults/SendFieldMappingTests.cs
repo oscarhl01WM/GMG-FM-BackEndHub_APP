@@ -11,6 +11,21 @@ public sealed class SendFieldMappingTests
     private static JsonElement J<T>(T value) => JsonSerializer.SerializeToElement(value);
 
     [Fact]
+    public void SendsCanonicalLinkedPhoneButNeverLocalPhoneAndRejectsInvalid()
+    {
+        var linked = Guid.NewGuid(); var local = Guid.NewGuid();
+        var configuration = new AssignmentResultConfiguration(new ActivityCriterion("passFail", null),
+            new ActivityTemplateView(1, [new(linked, "Vinculado", "phoneNumber", false, true, "telefono", null),
+                new(local, "Local", "phoneNumber", true, false, null, null)], [], []));
+        var values = new ActivityResultValues(J(true), [], [new(linked, J("+50622220000 ext 123")), new(local, J("+50622221111"))]);
+        var fields = SendFieldMapping.Prepare(configuration, values, new("actividades", "select", "uno"));
+        Assert.Equal(2, fields.Count);
+        Assert.Equal("+50622220000 ext 123", fields[1].Value.GetString());
+        var invalid = values with { Fields = [new(linked, J("uio")), new(local, null)] };
+        Assert.Throws<ActivityResultPhoneException>(() => SendFieldMapping.Prepare(configuration, invalid, new("actividades", "select", "uno")));
+    }
+
+    [Fact]
     public void UsesVerifiedSourceAndSnapshotFieldsWithoutLocalOrEmptyValues()
     {
         var numeric = Guid.NewGuid();
