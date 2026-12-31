@@ -46,3 +46,12 @@ Aplicar en orden los scripts de base de datos `020-seg01-inicializacion-capacida
 ### REP-02 en desarrollo local
 
 El script 022-rep-02-cache-periodo.sql se aplicó en la base local HubFM de .\SQLEXPRESS. La consulta REP-02 está disponible sin una opción de habilitación manual. La API local se recompiló y reinició con el perfil Hub.Api; la aplicación HTTPS también se reinició. HUB-01-D02 fue aprobada por el responsable; las comprobaciones técnicas de la integración real no se declaran ejecutadas.
+
+
+## Asignación adicional RUT-04
+
+La API permite revisar y asignar actividades existentes a negocios autorizados, individualmente o en grupo, con o sin ruta. Reutiliza snapshots y staging de filas/vínculos de RUT-03. Cada negocio se guarda junto con su auditoría en una transacción y un ámbito propios; las actividades activas conservan identidad y resultados. Extra se deriva de la relación vigente, sin un indicador persistido ni aportes al avance de ruta.
+
+Un fallo individual comprobado permite continuar tras rollback; un cambio de catálogo o una falla compartida detiene el resto conservando commits anteriores. Un commit incierto se informa como resultado desconocido. La revisión y el resumen son transitorios: no hay store del lote, recuperación ni reenvío automático. La persona consulta fichas y realiza una selección/revisión nueva. Se agregan catálogo, IDs filtrados, revisión y confirmación individual/grupal; el GET de ficha conserva sus campos y añade capacidad y relación.
+
+No se modificó el esquema ni se generó una migración de RUT-04. Las pruebas SQL usan `HUB_RUT04_TEST_CONNECTION` con base descartable exclusiva `HubRut04Test_<GUID>` en loopback, separada de las suites existentes. Resultados y casos SQL: [verificación RUT-04](../GMG-FM-Hub_APP/specs/E04-rutas-y-asignaciones/RUT-04/verificacion.md). La habilitación institucional y la retención siguen sus decisiones propias.

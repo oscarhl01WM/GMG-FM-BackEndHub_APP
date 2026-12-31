@@ -79,6 +79,10 @@ public sealed class AssignmentBusinessContextSource(
             cached.OldestAffectedAtUtc
         });
         return new AssignmentBusinessContext(student.Id, state, localOwner, Convert.ToBase64String(SHA256.HashData(bytes)),
-            localOwner.HasValue ? ownerEmail : null, ownerLookupUnavailable, cached.OldestAffectedAtUtc);
+            localOwner.HasValue ? ownerEmail : null, ownerLookupUnavailable, cached.OldestAffectedAtUtc)
+        {
+            // Se llega aquí solo con identidad y componente de negocio disponibles en una lectura cacheada confirmada.
+            IsolatedStateDataFailure = state == BusinessLifecycleState.Unknown
+        };
     }
 }

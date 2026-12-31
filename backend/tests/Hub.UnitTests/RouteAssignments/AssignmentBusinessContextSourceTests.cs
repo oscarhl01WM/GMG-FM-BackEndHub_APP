@@ -76,6 +76,7 @@ public sealed class AssignmentBusinessContextSourceTests
         var fixture = new Fixture { State = null };
         var business = await fixture.Source().FindCurrentAsync(fixture.Actor.Id, fixture.StudentId, default);
         Assert.NotNull(business);
+        Assert.True(business.IsolatedStateDataFailure);
         var decision = await fixture.Authorization.EvaluateForTransactionAsync(new BusinessAuthorizationContext(
             fixture.Actor.Id, ProtectedBusinessAction.Mutate, fixture.StudentId, business.State, business.OwnerAccountId, null), default);
         Assert.False(decision.Allowed);

@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.Mvc;
 namespace Hub.Api.Controllers;
 
 public sealed record ActivityRetirementInput(string? Reason);
+public sealed record StudentAssignmentsView(Guid ActorId, IReadOnlyList<StudentActivityAssignmentView> Assignments,
+    IReadOnlyList<StudentRouteAssignmentHistoryView> RouteAssignments, StudentRouteRevisionView? CurrentRoute, bool CanAssignActivities);
 
 [ApiController]
 [Authorize(Roles = nameof(UserRole.SuperAdmin) + "," + nameof(UserRole.Coordination))]
@@ -15,7 +17,8 @@ public sealed record ActivityRetirementInput(string? Reason);
 public sealed class ActivityAssignmentsController(ActivityAssignmentRetirementGateway retirement,
     IStudentActivityAssignmentsQuery assignments) : ControllerBase
 {
-    [HttpGet("students/{studentId:guid}/activity-assignments")]
+    [HttpGet("students/{studentId:guid}/activity-assignments", Name = "getStudentAssignmentsWithAdditionalCapabilities")]
+    [ProducesResponseType<StudentAssignmentsView>(200)]
     public async Task<IActionResult> List(Guid studentId, CancellationToken cancellationToken)
     {
         if (!TryActor(out var actorId)) return Unauthorized();
@@ -24,7 +27,8 @@ public sealed class ActivityAssignmentsController(ActivityAssignmentRetirementGa
             var result = await assignments.FindAsync(actorId, studentId, cancellationToken);
             return result.Code switch
             {
-                "ok" => Ok(new { actorId, assignments = result.Assignments, routeAssignments = result.RouteAssignments, currentRoute = result.CurrentRoute }),
+                "ok" => Ok(new { actorId, assignments = result.Assignments, routeAssignments = result.RouteAssignments, currentRoute = result.CurrentRoute,
+                    canAssignActivities = result.CanAssignActivities }),
                 "invalid_input" => BadRequest(new { code = result.Code }),
                 "permission_denied" => StatusCode(403, new { code = result.Code }),
                 _ => Unavailable()

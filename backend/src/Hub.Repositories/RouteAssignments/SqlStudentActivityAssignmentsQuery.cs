@@ -1,5 +1,6 @@
 using System.Data;
 using Hub.Business.Authorization;
+using Hub.Business.DirectActivityAssignments;
 using Hub.Business.Identity;
 using Hub.Business.RouteAssignments;
 using Hub.Models.Enums;
@@ -49,7 +50,7 @@ public sealed class SqlStudentActivityAssignmentsQuery(HubDbContext db, IEnumera
                                  join type in db.ActivityTypes.AsNoTracking() on assignment.TypeId equals type.Id
                                  where assignment.StudentId == studentId
                                  orderby assignment.AssignedAtUtc descending
-                                 select new { assignment.Id, activity.Name, TypeName = type.Name, assignment.Status, assignment.AssignedAtUtc, assignment.AssignedByUserId }).ToArrayAsync(cancellationToken);
+                                 select new { assignment.Id, assignment.ActivityId, activity.Name, TypeName = type.Name, assignment.Status, assignment.AssignedAtUtc, assignment.AssignedByUserId }).ToArrayAsync(cancellationToken);
         var routeHistory = await (from route in db.RouteAssignments.AsNoTracking()
                                   join version in db.RouteVersions.AsNoTracking() on route.RouteVersionId equals version.Id
                                   where route.StudentId == studentId
@@ -97,12 +98,13 @@ public sealed class SqlStudentActivityAssignmentsQuery(HubDbContext db, IEnumera
                 retired?.ConcreteUnitId ?? retired?.RequirementUnitId,
                 retired?.ConcreteUnitId is not null ? "activity" : retired?.RequirementUnitId is not null ? "requirement" : null, previousName,
                 x.AssignedAtUtc, accounts.GetValueOrDefault(x.AssignedByUserId),
-                retired?.ActorAccountId is Guid retiredActor ? accounts.GetValueOrDefault(retiredActor) : null, x.TypeName);
+                retired?.ActorAccountId is Guid retiredActor ? accounts.GetValueOrDefault(retiredActor) : null, x.TypeName,
+                x.ActivityId, DirectAssignmentRelations.Classify(x.Status == 0, currentRoute is not null, link is not null));
         }).ToArray();
         var routeViews = routeHistory.Select(x => new StudentRouteAssignmentHistoryView(x.Id, x.Name, x.CreatedAtUtc,
             accounts.GetValueOrDefault(x.CreatedByUserId))).ToArray();
         await transaction.CommitAsync(cancellationToken);
         return new("ok", views, routeViews, currentRoute is null ? null :
-            new StudentRouteRevisionView(currentRoute.Id, Convert.ToBase64String(currentRoute.Version)));
+            new StudentRouteRevisionView(currentRoute.Id, Convert.ToBase64String(currentRoute.Version)), mutation.Allowed);
     }
 }

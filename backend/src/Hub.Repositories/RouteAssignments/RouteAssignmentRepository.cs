@@ -98,14 +98,7 @@ public sealed class RouteAssignmentRepository(HubDbContext db, IRouteVersionLock
             Id = route.Id, StudentId = route.StudentId, RouteVersionId = route.RouteVersionId,
             Status = (int)route.Status, CreatedByUserId = route.CreatedByUserId, CreatedAtUtc = route.CreatedAtUtc
         });
-        db.ActivityAssignments.AddRange(writeSet.NewActivities.Select(x => new ActivityAssignmentRow
-        {
-            Id = x.Assignment.Id, StudentId = x.Assignment.StudentId, ActivityId = x.Assignment.ActivityId,
-            TypeId = x.TypeId, Status = (int)x.Assignment.Status, AssignedByUserId = x.Assignment.AssignedByUserId,
-            AssignedAtUtc = x.Assignment.AssignedAtUtc, CriterionSnapshot = x.Assignment.CriterionSnapshot,
-            TemplateSnapshot = x.Assignment.TemplateSnapshot
-        }));
-        db.RouteUnitLinks.AddRange(linkRows);
+        new ActivityAssignmentStaging(db).Stage(writeSet.NewActivities, linkRows);
         db.RouteActivityExclusions.AddRange(writeSet.Exclusions.Select(x => new RouteActivityExclusionRow
         {
             RouteAssignmentId = x.RouteAssignmentId, ActivityId = x.ActivityId, ActorId = x.ActorId,

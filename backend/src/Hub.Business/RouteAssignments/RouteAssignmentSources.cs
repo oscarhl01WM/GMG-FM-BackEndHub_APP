@@ -10,7 +10,12 @@ public sealed record AssignmentBusinessContext(
     string Revision,
     string? VerifiedOwnerEmail = null,
     bool OwnerLookupUnavailable = false,
-    DateTimeOffset? OldestAffectedAtUtc = null);
+    DateTimeOffset? OldestAffectedAtUtc = null)
+{
+    /// <summary>La caché confirmó la lectura del negocio, pero su estado es inválido; no representa una falla del proveedor.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsolatedStateDataFailure { get; init; }
+}
 
 /// <summary>Configuración vigente y disponibilidad de una actividad concreta.</summary>
 public sealed record AssignmentCatalogActivity(

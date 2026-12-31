@@ -173,6 +173,20 @@ builder.Services.AddScoped<RouteMatchingService>();
 builder.Services.AddScoped<RouteConfirmationValidator>();
 builder.Services.AddScoped<RouteConfirmationPlanBuilder>();
 builder.Services.AddScoped<ActivityAssignmentSnapshotFactory>();
+// RUT-04 comparte las filas y snapshots de rutas, con revisión en memoria y scope independiente por negocio.
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.DirectActivityAssignmentPlanner>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.IDirectActivityAssignmentCatalog, Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentCatalogQuery>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.IDirectActivityAssignmentSessionContext, Hub.Api.Identity.HttpDirectActivityAssignmentSessionContext>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.IDirectActivityAssignmentSessionValidator, Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentSessionValidator>();
+builder.Services.AddScoped<Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentMutationAuthorizer>();
+builder.Services.AddScoped<Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentLocks>();
+builder.Services.AddScoped<Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentStateReader>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.IDirectActivityAssignmentStateReader>(services => services.GetRequiredService<Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentStateReader>());
+builder.Services.AddScoped<Hub.Repositories.DirectActivityAssignments.DirectActivityAssignmentWriter>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.IDirectActivityAssignmentWriter, Hub.Api.Identity.ScopedDirectActivityAssignmentWriter>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.DirectActivityAssignmentReviewService>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.DirectActivityAssignmentService>();
+builder.Services.AddScoped<Hub.Business.DirectActivityAssignments.DirectActivityAssignmentBatchService>();
 builder.Services.AddScoped<IRouteVersionEditor, RouteCreationRepository>();
 builder.Services.AddScoped<RouteVersionEditingService>();
 builder.Services.AddHttpClient("HubSpotActivityProperties", (services, client) =>
