@@ -31,7 +31,11 @@ public sealed record StudentActivityResultsItem(Guid RowId, IndividualValue Stud
     string BusinessState, IndividualValue Period, IndividualValue Coordination, IndividualActivity Activity,
     IndividualRouteValue Route, IndividualValue Criterion, IndividualValue Capture,
     IndividualValue ActivityCompletion, IndividualValue Result, IndividualCollection<IndividualModule> Modules,
-    IndividualCollection<IndividualField> Fields);
+    IndividualCollection<IndividualField> Fields, IndividualValue? FirstName = null, IndividualValue? LastName = null,
+    IndividualValue? Email = null, IndividualValue? Phone = null, IndividualValue? LocalStudentId = null,
+    IndividualValue? HubspotDealId = null, IndividualValue? HubspotContactId = null, IndividualValue? AssociationGeneration = null,
+    IndividualValue? Pipeline = null, IndividualValue? TechnicalSpecialty = null, IndividualValue? HubspotSpecialty = null,
+    IndividualValue? CoordinatorId = null, IndividualValue? Archived = null);
 public sealed record IndividualOption(string Value, string Label);
 public sealed record IndividualFilters(IReadOnlyList<IndividualOption> Periods,
     IReadOnlyList<IndividualOption> Routes, IReadOnlyList<IndividualOption> Coordinations);

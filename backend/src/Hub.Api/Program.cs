@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using Hub.Api.Observability;
 using Hub.Api.ActivityTypes;
 using Hub.Api.ActivityTracking;
+using Hub.Api.Reports;
 using Hub.Api.Development;
 using Hub.Api.Students;
 using Hub.Api.Sync;
@@ -69,9 +70,19 @@ builder.Services.AddScoped<ActivityTrackingService>();
 builder.Services.AddScoped<IActivityTrackingBulkService, ActivityTrackingBulkService>();
 builder.Services.AddScoped<IActivityTrackingReportQuery, ActivityTrackingReportQuery>();
 builder.Services.AddScoped<ReportAuthorization>();
+builder.Services.AddScoped<IReportSessionValidator, ReportSessionValidator>();
+builder.Services.AddScoped<IReportExportColumnAuthorization, ReportExportColumnAuthorization>();
+builder.Services.AddScoped<ReportExportAuthorization>();
+builder.Services.AddScoped<IReportExportDataSource, ReportExportDataSource>();
+builder.Services.AddScoped<IReportWorkbookWriter, ReportWorkbookWriter>();
+builder.Services.AddScoped<IReportExportService, ReportExportService>();
 builder.Services.AddScoped<ActivityTrackingReportService>();
 builder.Services.AddScoped<IIndividualAssignmentQuery, StudentActivityResultsReportQuery>();
 builder.Services.AddScoped<IIndividualResultsSource, StudentActivityResultsValuesSource>();
+builder.Services.AddScoped(services => new StudentRouteProgressReportService(
+    services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
+    services.GetRequiredService<ReportAuthorization>(), services.GetRequiredService<IRouteProgressSource>(),
+    services.GetRequiredService<ICoordinationReferenceService>(), services.GetRequiredService<IConfiguration>()["HubSpot:PipelineId"]));
 builder.Services.AddScoped(services => new StudentActivityResultsReportService(
     services.GetRequiredService<IStudentDirectoryRepository>(), services.GetRequiredService<StudentCacheService>(),
     services.GetRequiredService<ReportAuthorization>(), services.GetRequiredService<IIndividualAssignmentQuery>(),

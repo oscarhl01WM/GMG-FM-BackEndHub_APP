@@ -13,6 +13,13 @@ public interface IRouteProgressSource
         IReadOnlyCollection<Guid> studentIds, CancellationToken cancellationToken);
 }
 
+/// <summary>Lee avance dentro de una captura serializable previamente establecida.</summary>
+public interface IRouteProgressSnapshotSource
+{
+    Task<IReadOnlyDictionary<Guid, RouteProgressSummary>> ReadForSnapshotAsync(Guid actorId,
+        IReadOnlyCollection<Guid> studentIds, CancellationToken cancellationToken);
+}
+
 /// <summary>Comprueba la correspondencia entre unidades y asignaciones antes de calcular.</summary>
 public static class RouteProgressAssembler
 {

@@ -1,7 +1,9 @@
+using System.Data;
 using Hub.Business.ActivityResults;
 using Hub.Business.Reports;
 using Hub.Repositories.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Hub.Repositories.Reports;
 
@@ -16,7 +18,12 @@ public sealed class StudentActivityResultsValuesSource(HubDbContext db, ISyncCap
         var ids = authorizedAssignmentIds.Where(id => id != Guid.Empty).Distinct().ToArray();
         var projected = new Dictionary<Guid, IndividualResult>();
         if (ids.Length == 0) return projected;
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // La captura externa conserva la propiedad y duración de su transacción.
+        if (db.Database.CurrentTransaction is { } current &&
+            current.GetDbTransaction().IsolationLevel != IsolationLevel.Serializable)
+            throw new InvalidOperationException("La captura requiere aislamiento serializable.");
+        await using var transaction = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
         // El orden de lectura y bloqueo coincide con los escritores y la consulta existente de seguimiento.
         var rows = await (from assignment in db.ActivityAssignments.AsNoTracking()
                           where ids.Contains(assignment.Id)
@@ -36,7 +43,7 @@ public sealed class StudentActivityResultsValuesSource(HubDbContext db, ISyncCap
             var result = StudentActivityResultsProjection.Project(row.CriterionSnapshot, row.TemplateSnapshot, row.HasResult, row.Values);
             if (result is not null) projected.Add(row.Id, result);
         }
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return projected;
     }
 }
