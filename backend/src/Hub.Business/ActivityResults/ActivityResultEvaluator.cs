@@ -44,7 +44,7 @@ public static class ActivityResultEvaluator
 
     /// <summary>Valida un documento completo contra la configuración capturada y calcula su completitud.</summary>
     public static ActivityResultEvaluation Evaluate(AssignmentResultConfiguration configuration,
-        ActivityResultValues values, ActivityResultValues? previous)
+        ActivityResultValues values, ActivityResultValues? previous, bool allowHistoricalInvalidPhone = false)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(values);
@@ -66,14 +66,23 @@ public static class ActivityResultEvaluator
             throw new ArgumentException("El criterio no admite valores de módulo.", nameof(values));
         var oldFields = previous?.Fields?.ToDictionary(field => field.FieldId) ?? [];
         var missing = new List<Guid>();
+        var invalidHistoricalPhone = false;
         foreach (var field in values.Fields)
         {
             oldFields.TryGetValue(field.FieldId, out var old);
             if (properties.TryGetValue(field.FieldId, out var property))
             {
+                var invalidField = false;
                 if (!ActivityResultValueRules.IsValidFieldValue(property.PropertyType, property.Options, field.Value, old?.Value))
-                    throw new ArgumentException("El valor del campo no es válido.", nameof(values));
-                if (property.IsRequiredForCompletion && !ActivityResultValueRules.IsPresent(field.Value)) missing.Add(field.FieldId);
+                {
+                    if (!allowHistoricalInvalidPhone && property.PropertyType == "phoneNumber")
+                        throw new ActivityResultPhoneException(field.FieldId);
+                    if (!allowHistoricalInvalidPhone || property.PropertyType != "phoneNumber" || field.Value is not { ValueKind: JsonValueKind.String })
+                        throw new ArgumentException("El valor del campo no es válido.", nameof(values));
+                    invalidHistoricalPhone = true;
+                    invalidField = true;
+                }
+                if (property.IsRequiredForCompletion && (invalidField || !ActivityResultValueRules.IsPresent(field.Value))) missing.Add(field.FieldId);
             }
             else
             {
@@ -86,7 +95,7 @@ public static class ActivityResultEvaluator
         var modules = values.Modules.Where(item => item.Value is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
             .ToDictionary(item => item.ModuleId, item => item.Value!.Value);
         var state = EvaluateCriterion(configuration.Criterion, values.CriterionValue, template.Modules, modules);
-        return new(state, missing, state == "passed" && missing.Count == 0);
+        return new(state, missing, state == "passed" && missing.Count == 0 && !invalidHistoricalPhone);
     }
     /// <summary>La completitud exige criterio aprobado y todos los campos requeridos presentes.</summary>
     public static bool IsComplete(string criterionState, IEnumerable<bool> requiredFieldsPresent)

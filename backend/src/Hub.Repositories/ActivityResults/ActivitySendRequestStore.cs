@@ -77,6 +77,7 @@ public sealed class ActivitySendRequestStore(HubDbContext db, ActivitySendDestin
         }
         IReadOnlyList<PreparedSendField> fields;
         try { fields = SendFieldMapping.Prepare(configuration, values, principal); }
+        catch (ActivityResultPhoneException) { throw; }
         catch (ArgumentException) { throw new ActivityResultWriteException("send_not_ready"); }
         if (!await approval.IsApprovedAsync(assignment.TypeId, fields, token)) throw new ActivityResultWriteException("mapping_changed");
         var lastSuccess = await db.ActivitySendRequests.AsNoTracking().Where(item => item.AssignmentId == assignment.Id &&

@@ -44,7 +44,8 @@ public sealed class ActivityEvaluationTests
     [Fact]
     public void TelephoneUsesTheTypeNameStoredInHistoricalSnapshots()
     {
-        Assert.True(ActivityResultValueRules.IsValidFieldValue("phoneNumber", null, J("+506 2222-2222"), null));
+        Assert.True(ActivityResultValueRules.IsValidFieldValue("phoneNumber", null, J("+50622222222"), null));
+        Assert.False(ActivityResultValueRules.IsValidFieldValue("phoneNumber", null, J("+506 2222-2222"), null));
         Assert.False(ActivityResultValueRules.IsValidFieldValue("phoneNumber", null, J(123), null));
     }
     [Fact]

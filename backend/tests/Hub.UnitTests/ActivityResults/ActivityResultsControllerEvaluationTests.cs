@@ -13,6 +13,17 @@ namespace Hub.UnitTests.ActivityResults;
 public sealed class ActivityResultsControllerEvaluationTests
 {
     [Fact]
+    public async Task InvalidPhoneResponseIdentifiesFieldWithoutReturningItsValue()
+    {
+        var fieldId = Guid.NewGuid();
+        var controller = Controller(Guid.NewGuid(), new FakeQuery { Code = "invalid_phone", FieldId = fieldId }, new FakeMutation());
+        var response = Assert.IsType<BadRequestObjectResult>(await controller.EvaluateResult(Guid.NewGuid(), new("none", new(null, [], []), default), default));
+        var json = System.Text.Json.JsonSerializer.Serialize(response.Value);
+        Assert.Contains("invalid_phone", json);
+        Assert.Contains(fieldId.ToString(), json);
+        Assert.DoesNotContain("uio", json);
+    }
+    [Fact]
     public async Task EvaluationUsesSessionActorAndDoesNotCallSave()
     {
         var actor = Guid.NewGuid(); var assignment = Guid.NewGuid(); var query = new FakeQuery { Code = "ok" };
@@ -97,10 +108,11 @@ public sealed class ActivityResultsControllerEvaluationTests
         public string Code { get; init; } = "ok";
         public ActivityResultDetail? Detail { get; init; }
         public ActivitySendOperationView? Operation { get; init; }
+        public Guid? FieldId { get; init; }
         public Guid Actor { get; private set; }
         public Task<ActivityResultQueryResult> FindAsync(Guid actor, Guid assignment, CancellationToken token) => Task.FromResult(new ActivityResultQueryResult(Code, Detail));
         public Task<ActivityResultQueryResult> EvaluateAsync(Guid actor, Guid assignment, ActivityResultProposal proposal, CancellationToken token)
-        { Actor = actor; return Task.FromResult(new ActivityResultQueryResult(Code, Evaluation: Code == "ok" ? new("pending", [], false) : null)); }
+        { Actor = actor; return Task.FromResult(new ActivityResultQueryResult(Code, Evaluation: Code == "ok" ? new("pending", [], false) : null, FieldId: FieldId)); }
         public Task<ActivityResultQueryResult> FindSendOperationAsync(Guid actor, Guid assignment, Guid operation, CancellationToken token)
         { Actor = actor; return Task.FromResult(new ActivityResultQueryResult(Code, Operation: Operation)); }
     }

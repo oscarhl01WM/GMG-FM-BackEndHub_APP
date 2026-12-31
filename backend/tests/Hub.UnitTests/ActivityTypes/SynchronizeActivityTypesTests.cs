@@ -8,6 +8,21 @@ namespace Hub.UnitTests.ActivityTypes;
 public sealed class SynchronizeActivityTypesTests
 {
     [Fact]
+    public async Task CustomizedNamesSurviveSyncWhileOptionsStillUpdate()
+    {
+        var type = CreateType();
+        type.SetNameCustomized(true);
+        type.UpdateSpecialProperties(type.SpecialProperties.Replace("\"name\":\"Nombre anterior\"",
+            "\"name\":\"Nombre anterior\",\"isNameCustomized\":true"));
+        var repository = new Repository(type);
+        var result = await new SynchronizeActivityTypesService(new Reader(), repository).SynchronizeAsync(default);
+        Assert.Equal("completed", result.Status);
+        Assert.Equal("Nombre inicial", repository.Item!.Name);
+        using var document = JsonDocument.Parse(repository.Item.SpecialProperties);
+        Assert.Equal("Nombre anterior", document.RootElement[0].GetProperty("name").GetString());
+        Assert.Equal("Nueva", document.RootElement[0].GetProperty("options")[1].GetProperty("label").GetString());
+    }
+    [Fact]
     public async Task EmptyCatalogHasExplicitEmptyResult()
     {
         var result = await new SynchronizeActivityTypesService(new Reader(), new Repository()).SynchronizeAsync(default);
@@ -235,6 +250,8 @@ public sealed class SynchronizeActivityTypesTests
         private static ActivityType Copy(ActivityType source)
         {
             var copy = new ActivityType(source.Id, source.Name, source.InternalName, source.PropertyType);
+            copy.SetNameCustomized(source.IsNameCustomized);
+            copy.UpdateDescription(source.Description);
             copy.UpdateSpecialProperties(source.SpecialProperties);
             return copy;
         }

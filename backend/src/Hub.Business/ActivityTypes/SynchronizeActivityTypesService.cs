@@ -109,7 +109,7 @@ public sealed class SynchronizeActivityTypesService(IActivityTypePropertyReader 
         if (string.IsNullOrWhiteSpace(metadata.Name) ||
             !string.Equals(type.InternalName, metadata.InternalName, StringComparison.OrdinalIgnoreCase)) throw new JsonException();
         if (type.PropertyType != metadata.PropertyType) return null;
-        if (type.Name == metadata.Name) return false;
+        if (type.IsNameCustomized || type.Name == metadata.Name) return false;
         type.UpdateName(metadata.Name);
         return true;
     }
@@ -125,7 +125,7 @@ public sealed class SynchronizeActivityTypesService(IActivityTypePropertyReader 
             throw new JsonException();
         if (item["propertyType"]?.GetValue<string>() != metadata.PropertyType) return null;
         var before = item.DeepClone();
-        item["name"] = metadata.Name;
+        if (item["isNameCustomized"]?.GetValue<bool>() != true) item["name"] = metadata.Name;
         if (metadata.PropertyType is "select" or "multiSelect")
             MergeOptions(item, metadata.Options ?? throw new JsonException());
         if (JsonNode.DeepEquals(before, item)) return false;

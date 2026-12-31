@@ -18,7 +18,7 @@ public static class RouteResultProjection
                 ? JsonSerializer.Deserialize<ActivityResultValues>(storedValues ?? throw new InvalidOperationException(), Options)
                     ?? throw new InvalidOperationException()
                 : ActivityResultValueFactory.Empty(configuration);
-            var evaluated = ActivityResultEvaluator.Evaluate(configuration, values, values);
+            var evaluated = ActivityResultEvaluator.Evaluate(configuration, values, values, allowHistoricalInvalidPhone: true);
             var captured = ActivityResultValueRules.IsPresent(values.CriterionValue) ||
                 values.Modules.Any(value => ActivityResultValueRules.IsPresent(value.Value)) ||
                 values.Fields.Any(value => ActivityResultValueRules.IsPresent(value.Value));

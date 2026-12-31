@@ -13,6 +13,18 @@ public sealed class StudentActivityResultsProjectionTests
     private static JsonElement J<T>(T value) => JsonSerializer.SerializeToElement(value);
 
     [Fact]
+    public void InvalidHistoricalPhoneRemainsReadableAndDoesNotCompleteActivity()
+    {
+        var field = Guid.NewGuid();
+        var template = new ActivityTemplateView(1, [new(field, "Teléfono", "phoneNumber", true, true, null, null)], [], []);
+        var values = new ActivityResultValues(J(true), [], [new(field, J("uio"))]);
+        var result = StudentActivityResultsProjection.Project(Json(new[] { new ActivityCriterion("passFail", null) }), Json(template), true, Json(values));
+        Assert.NotNull(result);
+        Assert.Equal("uio", Assert.Single(result.Fields.Items).Value.Value);
+        Assert.Equal("not_completed", result.ActivityCompletion.Value);
+    }
+
+    [Fact]
     public void ReadsFieldsBySnapshotIdentityAndDistinguishesMissingFromZero()
     {
         var field = Guid.NewGuid();

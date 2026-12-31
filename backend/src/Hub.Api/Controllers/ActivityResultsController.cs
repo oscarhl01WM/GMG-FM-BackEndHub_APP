@@ -57,7 +57,8 @@ public sealed class ActivityResultsController(IGradeHistoryQuery history, IStude
         try
         {
             var result = await results.EvaluateAsync(actorId, assignmentId, proposal!, cancellationToken);
-            return result.Code == "ok" && result.Evaluation is not null ? Ok(result.Evaluation) : ResultError(result.Code);
+            return result.Code == "ok" && result.Evaluation is not null ? Ok(result.Evaluation) :
+                result.Code == "invalid_phone" && result.FieldId is { } fieldId ? InvalidPhone(fieldId) : ResultError(result.Code);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { return ResultUnavailable(); }
@@ -77,6 +78,7 @@ public sealed class ActivityResultsController(IGradeHistoryQuery history, IStude
             return saved.Value is null ? ResultUnavailable() : Ok(saved.Value);
         }
         catch (ActivityResultWriteException error) { return ResultError(error.Code); }
+        catch (ActivityResultPhoneException error) { return InvalidPhone(error.FieldId); }
         catch (ArgumentException) { return ResultError("invalid_input"); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { return ResultUnavailable(); }
@@ -95,6 +97,7 @@ public sealed class ActivityResultsController(IGradeHistoryQuery history, IStude
             return accepted.Value is null ? ResultUnavailable() : Accepted(accepted.Value);
         }
         catch (ActivityResultWriteException error) { return ResultError(error.Code); }
+        catch (ActivityResultPhoneException error) { return InvalidPhone(error.FieldId); }
         catch (ArgumentException) { return ResultError("invalid_input"); }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception) { return ResultUnavailable(); }
@@ -116,6 +119,7 @@ public sealed class ActivityResultsController(IGradeHistoryQuery history, IStude
     }
 
     private bool TryActor(out Guid actorId) => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out actorId) && actorId != Guid.Empty;
+    private BadRequestObjectResult InvalidPhone(Guid fieldId) => BadRequest(new { code = "invalid_phone", fieldId, message = "El teléfono no tiene un formato válido." });
     private static bool Valid(ActivityResultProposal? proposal) => proposal?.Values is not null && ActivityResultWriteGuards.IsValidVersion(proposal.Version);
     private IActionResult ResultError(string code) => code switch
     {

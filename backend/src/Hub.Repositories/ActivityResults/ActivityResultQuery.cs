@@ -112,7 +112,8 @@ public sealed class ActivityResultQuery(HubDbContext db, IEnumerable<IAssignment
         }
         ActivityResultEvaluation evaluation;
         try { evaluation = ActivityResultEvaluationService.Evaluate(assignmentId, configuration, previous,
-            proposal?.Values ?? previous, evidence, proposal?.CorrectionConfirmed ?? false); }
+            proposal?.Values ?? previous, evidence, proposal?.CorrectionConfirmed ?? false, proposal is null); }
+        catch (ActivityResultPhoneException error) { return new("invalid_phone", FieldId: error.FieldId); }
         catch (ArgumentException) { return new("invalid_input"); }
         catch (ActivityResultWriteException error) { return new(error.Code); }
         var availability = new ActivitySendAvailabilityResult(false);

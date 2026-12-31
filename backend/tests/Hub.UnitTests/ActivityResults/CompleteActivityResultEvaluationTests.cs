@@ -10,6 +10,34 @@ public sealed class CompleteActivityResultEvaluationTests
 {
     private static JsonElement J<T>(T value) => JsonSerializer.SerializeToElement(value);
 
+    [Theory]
+    [InlineData("+50622220000", true)]
+    [InlineData("+50622220000 ext 123456", true)]
+    [InlineData("+50622220000 ext 1234567", false)]
+    [InlineData("+506 2222-0000", false)]
+    [InlineData("uio", false)]
+    [InlineData("+15551234567", false)]
+    [InlineData("", true)]
+    public void ValidatesCanonicalCostaRicanPhone(string value, bool expected) =>
+        Assert.Equal(expected, ActivityResultValueRules.IsValidPhone(value));
+
+    [Fact]
+    public void HistoricalInvalidPhoneRemainsReadableButCannotBeSaved()
+    {
+        var field = Guid.NewGuid();
+        var configuration = new AssignmentResultConfiguration(new("passFail", null),
+            new(1, [new(field, "Teléfono", "phoneNumber", true, true, null, null)], [], []));
+        var values = new ActivityResultValues(J(true), [], [new(field, J("uio"))]);
+        Assert.Equal(field, Assert.Throws<ActivityResultPhoneException>(() => ActivityResultEvaluator.Evaluate(configuration, values, values)).FieldId);
+        var historical = ActivityResultEvaluator.Evaluate(configuration, values, values, true);
+        Assert.False(historical.WouldComplete);
+        Assert.Contains(field, historical.MissingRequiredFieldIds);
+        var cleared = values with { Fields = [new(field, null)] };
+        Assert.False(ActivityResultEvaluator.Evaluate(configuration, cleared, values).WouldComplete);
+        var fixedValue = values with { Fields = [new(field, J("+50622220000 ext 123"))] };
+        Assert.True(ActivityResultEvaluator.Evaluate(configuration, fixedValue, values).WouldComplete);
+    }
+
     [Fact]
     public void EvaluatesRequiredFieldsSeparatelyFromApprovalAndPreservesText()
     {

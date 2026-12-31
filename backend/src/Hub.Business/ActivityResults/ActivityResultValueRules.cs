@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Hub.Business.ActivityTypes;
 
 namespace Hub.Business.ActivityResults;
@@ -31,7 +32,8 @@ public static class ActivityResultValueRules
         if (value is null || value.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) return true;
         var item = value.Value;
         if (propertyType == "number") return IsRoundTripNumber(item);
-        if (propertyType is "text" or "textarea" or "phoneNumber") return item.ValueKind == JsonValueKind.String;
+        if (propertyType == "phoneNumber") return item.ValueKind == JsonValueKind.String && IsValidPhone(item.GetString());
+        if (propertyType is "text" or "textarea") return item.ValueKind == JsonValueKind.String;
         if (options is null || options.Any(option => option is null) ||
             options.Select(option => option.Value).Distinct(StringComparer.Ordinal).Count() != options.Count) return false;
         var selected = new List<string>();
@@ -63,6 +65,10 @@ public static class ActivityResultValueRules
         }
         return true;
     }
+
+    /// <summary>Valida el formato canónico de Costa Rica sin comprobar la asignación del número.</summary>
+    public static bool IsValidPhone(string? value) => string.IsNullOrWhiteSpace(value) ||
+        Regex.IsMatch(value, @"\A\+506[0-9]{8}(?: ext [0-9]{1,6})?\z", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
     private static bool IsRoundTripNumber(JsonElement value)
     {
