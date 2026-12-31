@@ -14,7 +14,11 @@ public sealed class StudentRouteProgressRequest
 }
 public sealed record StudentRouteProgressItem(Guid RowId, IndividualValue Student, IndividualValue Identification,
     IndividualValue Specialty, IndividualValue Coordination, IndividualValue Period, string BusinessState,
-    CurrentRouteValue CurrentRoute, RouteProgressValue RouteProgress, string TrackingStatus);
+    CurrentRouteValue CurrentRoute, RouteProgressValue RouteProgress, string TrackingStatus,
+    IndividualValue? FirstName = null, IndividualValue? LastName = null, IndividualValue? Email = null, IndividualValue? Phone = null,
+    IndividualValue? LocalStudentId = null, IndividualValue? HubspotDealId = null, IndividualValue? HubspotContactId = null,
+    IndividualValue? AssociationGeneration = null, IndividualValue? Pipeline = null, IndividualValue? TechnicalSpecialty = null,
+    IndividualValue? HubspotSpecialty = null, IndividualValue? Archived = null);
 public sealed record RouteReportDataStatus(bool Partial, bool Outdated, DateTimeOffset? OldestAffectedAtUtc,
     bool RouteFilterPartial, bool TrackingFilterPartial, bool PeriodFilterPartial, bool CoordinationFilterPartial,
     bool RouteOptionsPartial, bool PeriodOptionsPartial, bool CoordinationOptionsPartial, bool ResultsPartial);

@@ -16,8 +16,21 @@ public sealed class StudentRouteProgressReportService(IStudentDirectoryRepositor
     private sealed record Business(StudentCrmCacheRecord Profile, IndividualValue Name, IndividualValue Identification,
         IndividualValue Specialty, IndividualValue Coordination);
 
-    public async Task<StudentRouteProgressPage> ListAsync(Guid actorId, StudentRouteProgressRequest request,
-        CancellationToken cancellationToken)
+    public Task<StudentRouteProgressPage> ListAsync(Guid actorId, StudentRouteProgressRequest request,
+        CancellationToken cancellationToken) => ListCoreAsync(actorId, request, false, null, cancellationToken);
+
+    public Task<StudentRouteProgressPage> ListForExportAsync(Guid actorId, StudentRouteProgressRequest request,
+        CancellationToken cancellationToken) => ListCoreAsync(actorId, request, true, null, cancellationToken);
+
+    public Task<StudentRouteProgressPage> ListForExportAsync(Guid actorId, StudentRouteProgressRequest request,
+        IReadOnlySet<Guid> authorizedBusinesses, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorizedBusinesses);
+        return ListCoreAsync(actorId, request, true, authorizedBusinesses, cancellationToken);
+    }
+
+    private async Task<StudentRouteProgressPage> ListCoreAsync(Guid actorId, StudentRouteProgressRequest request,
+        bool forExport, IReadOnlySet<Guid>? authorizedBusinesses, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Page < 1 || request.PageSize is not (10 or 25 or 50) ||
@@ -30,7 +43,7 @@ public sealed class StudentRouteProgressReportService(IStudentDirectoryRepositor
 
         var references = await students.ListAsync(cancellationToken);
         var permitted = (await authorization.AuthorizeAsync(actorId, references.Select(x => x.Id).ToArray(), cancellationToken)).ToHashSet();
-        var readable = references.Where(x => permitted.Contains(x.Id)).ToArray();
+        var readable = references.Where(x => permitted.Contains(x.Id) && (authorizedBusinesses is null || authorizedBusinesses.Contains(x.Id))).ToArray();
         var cached = await cache.ReadAsync(readable.Select(x => x.Id).ToArray(), cancellationToken, StudentCacheReadScope.IndividualResults);
         if (cached.Pending) throw new StudentCachePendingException();
         if (cached.Unavailable) throw new StudentCacheUnavailableException();
@@ -60,10 +73,21 @@ public sealed class StudentRouteProgressReportService(IStudentDirectoryRepositor
         if (partial && businesses.Count == 0 && readable.Length > 0) throw new StudentCacheUnavailableException();
 
         IReadOnlyDictionary<Guid, RouteProgressSummary> summaries;
-        try { summaries = await progress.ReadAsync(actorId, businesses.Keys.ToArray(), cancellationToken); }
+        try
+        {
+            var combined = new Dictionary<Guid, RouteProgressSummary>();
+            foreach (var batch in businesses.Keys.Chunk(25))
+            {
+                var values = await progress.ReadAsync(actorId, batch, cancellationToken);
+                if (values.Keys.Any(id => !batch.Contains(id)))
+                    throw new InvalidOperationException("Resultado fuera del ámbito autorizado.");
+                foreach (var (id, value) in values) combined.Add(id, value);
+            }
+            summaries = combined;
+        }
         catch (UnauthorizedAccessException) { throw; }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception) { summaries = new Dictionary<Guid, RouteProgressSummary>(); }
+        catch (Exception) when (!forExport) { summaries = new Dictionary<Guid, RouteProgressSummary>(); }
         if (summaries.Keys.Any(id => !businesses.ContainsKey(id))) throw new InvalidOperationException("Resultado fuera del ámbito autorizado.");
         var unavailable = new RouteProgressSummary(new("unavailable", null, null, null), "unavailable", new("unavailable", null));
         RouteProgressSummary Summary(Guid id) => summaries.TryGetValue(id, out var item) ? item : unavailable;
@@ -100,6 +124,7 @@ public sealed class StudentRouteProgressReportService(IStudentDirectoryRepositor
             selectedRoute = parsed;
         }
 
+        var readableById = readable.ToDictionary(item => item.Id);
         bool routePartial = false, trackingPartial = false;
         var rows = new List<StudentRouteProgressItem>();
         foreach (var (id, business) in businesses)
@@ -118,12 +143,17 @@ public sealed class StudentRouteProgressReportService(IStudentDirectoryRepositor
             if (routeFalse || trackingFalse) continue;
             if (routeUnknown || trackingUnknown) { routePartial |= routeUnknown; trackingPartial |= trackingUnknown; continue; }
             rows.Add(new(id, business.Name, business.Identification, business.Specialty, business.Coordination,
-                Present(p.Period), p.State!, route, summary.RouteProgress, summary.TrackingStatus));
+                Present(p.Period), p.State!, route, summary.RouteProgress, summary.TrackingStatus,
+                Present(p.FirstName), Present(p.LastName), Present(p.Email), Present(p.Phone),
+                Present(id.ToString()), Present(readableById[id].HubspotDealId), Present(readableById[id].HubspotContactId),
+                Present(readableById[id].AssociationGeneration.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                Present(p.Pipeline), Present(p.TechnicalSpecialty), Present(p.Specialty),
+                Present(p.Archived is null ? null : p.Archived.Value ? "Sí" : "No")));
         }
         var sorted = rows.OrderBy(x => x.Student.Value, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.RowId).ToArray();
         var totalPages = (int)Math.Ceiling(sorted.Length / (double)request.PageSize);
         var page = Math.Min(request.Page, Math.Max(1, totalPages));
-        var entries = sorted.Skip((page - 1) * request.PageSize).Take(request.PageSize).ToArray();
+        var entries = forExport ? sorted : sorted.Skip((page - 1) * request.PageSize).Take(request.PageSize).ToArray();
         var ownerEntries = businesses.Values.Where(x => !string.IsNullOrWhiteSpace(x.Profile.CoordinatorId))
             .GroupBy(x => x.Profile.CoordinatorId!, StringComparer.Ordinal)
             .Select(g => (Owner: g.Key, Option: new IndividualOption("ref:" + coordinationReferences.Protect(actorId, g.Key),

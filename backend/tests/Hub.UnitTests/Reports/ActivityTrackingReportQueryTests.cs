@@ -11,6 +11,16 @@ namespace Hub.UnitTests.Reports;
 public sealed class ActivityTrackingReportQueryTests
 {
     [Fact]
+    public async Task OrdinaryReportReadDoesNotRequireAnExplicitLongRunningTransaction()
+    {
+        var options = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new HubDbContext(options);
+        var report = await new ActivityTrackingReportQuery(db).ReadAsync([], default);
+        Assert.Empty(report.Assignments);
+        Assert.Null(db.Database.CurrentTransaction);
+    }
+
+    [Fact]
     public async Task ReadsOnlyAuthorizedActiveAssignmentsAndUsesOnlyCurrentRouteLinks()
     {
         var options = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;

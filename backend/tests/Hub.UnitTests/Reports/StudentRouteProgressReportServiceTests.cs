@@ -140,11 +140,75 @@ public sealed class StudentRouteProgressReportServiceTests
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Read(new()));
     }
 
+    [Fact]
+    public async Task ExportReturnsEveryFilteredBusinessRegardlessOfRequestedPage()
+    {
+        var f = new Fixture();
+        for (var i = 0; i < 27; i++) f.Add("Activo", "2025", $"Persona {i:000}");
+        f.Add("Egresado", "2024", "Otro");
+        var page = await f.Read(new() { Period = "2025", Page = 1, PageSize = 25 });
+        var export = await f.Export(new() { Period = "2025", Page = 2, PageSize = 25 });
+        Assert.Equal(25, page.Items.Count);
+        Assert.Equal(27, export.Items.Count);
+        Assert.Equal(27, export.Items.Select(item => item.RowId).Distinct().Count());
+        Assert.Equal(page.Items.Select(item => item.RowId), export.Items.Take(25).Select(item => item.RowId));
+    }
+
+    [Fact]
+    public async Task ExportPropagatesIndicatorSourceFailure()
+    {
+        var f = new Fixture();
+        f.Add("Activo", "2025", "Ana");
+        f.FailProgress();
+        Assert.Single((await f.Read(new())).Items);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Export(new()));
+    }
+
+    [Fact]
+    public async Task ExportNeverReadsABusinessOutsideTheAuthorizedSet()
+    {
+        var f = new Fixture();
+        var allowed = f.Add("Activo", "2025", "Ana");
+        f.Add("Activo", "2025", "Otro");
+        var result = await f.ExportOnly(new HashSet<Guid> { allowed });
+        Assert.Equal(allowed, Assert.Single(result.Items).RowId);
+    }
+
+    [Fact]
+    public async Task IncludesExistingProfileIdentityFieldsForAuthorizedBusiness()
+    {
+        var f = new Fixture();
+        var id = f.Add("Activo", "2025", "Ana");
+        f.SetIdentity(id);
+        var row = Assert.Single((await f.Read(new())).Items);
+        Assert.Equal("Ana", row.FirstName?.Value);
+        Assert.Equal("Pérez", row.LastName?.Value);
+        Assert.Equal("ana@example.invalid", row.Email?.Value);
+        Assert.Equal("88889999", row.Phone?.Value);
+        Assert.Equal(id.ToString(), row.LocalStudentId?.Value);
+        Assert.Equal(id.ToString(), row.HubspotDealId?.Value);
+        Assert.Equal(id.ToString(), row.HubspotContactId?.Value);
+        Assert.Equal("0", row.AssociationGeneration?.Value);
+        Assert.Equal("pipeline", row.Pipeline?.Value);
+    }
+
+    [Fact]
+    public async Task ReadsRouteProgressInSmallBatchesForLargeReports()
+    {
+        var f = new Fixture();
+        for (var i = 0; i < 57; i++) f.Add("Activo", "2025", "Persona " + i);
+        var result = await f.Export(new());
+        Assert.Equal(57, result.Items.Count);
+        Assert.Equal(new[] { 25, 25, 7 }, f.BatchSizes);
+    }
+
     private sealed class Fixture
     {
         private readonly CoordinationBusinessAuthorizationTests.Fixture accounts = new();
         private readonly Guid actor;
         private bool denyProgress;
+        private bool failProgress;
+        public List<int> BatchSizes { get; } = [];
         private readonly List<StudentReference> references = [];
         private readonly StudentCacheServiceTests.Store store = new();
         private readonly Dictionary<Guid, RouteProgressSummary> summaries = [];
@@ -170,7 +234,14 @@ public sealed class StudentRouteProgressReportServiceTests
             return id;
         }
         public void DenyProgress() => denyProgress = true;
+        public void FailProgress() => failProgress = true;
         public void MarkArchived(Guid id) => store.Profiles[id].Archived = true;
+        public void SetIdentity(Guid id)
+        {
+            store.Profiles[id].LastName = "Pérez";
+            store.Profiles[id].Email = "ana@example.invalid";
+            store.Profiles[id].Phone = "88889999";
+        }
         public Guid SetRoute(Guid id)
         {
             var version = Guid.NewGuid();
@@ -180,17 +251,28 @@ public sealed class StudentRouteProgressReportServiceTests
         public Task<StudentRouteProgressPage> Read(StudentRouteProgressRequest request) => new StudentRouteProgressReportService(
             new Directory(references), new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
             new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
-            new Progress(summaries, denyProgress), new References(), "pipeline").ListAsync(actor, request, default);
+            new Progress(summaries, denyProgress, failProgress, BatchSizes), new References(), "pipeline").ListAsync(actor, request, default);
+        public Task<StudentRouteProgressPage> Export(StudentRouteProgressRequest request) => new StudentRouteProgressReportService(
+            new Directory(references), new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
+            new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
+            new Progress(summaries, denyProgress, failProgress, BatchSizes), new References(), "pipeline").ListForExportAsync(actor, request, default);
+        public Task<StudentRouteProgressPage> ExportOnly(IReadOnlySet<Guid> allowed) => new StudentRouteProgressReportService(
+            new Directory(references), new StudentCacheService(store, TimeProvider.System, TimeSpan.FromHours(8), 100),
+            new ReportAuthorization(accounts.Service, new BusinessBatchAuthorizationService(accounts.Service)),
+            new Progress(summaries, denyProgress, failProgress, BatchSizes), new References(), "pipeline").ListForExportAsync(actor, new(), allowed, default);
     }
     private sealed class Directory(IReadOnlyList<StudentReference> references) : IStudentDirectoryRepository
     {
         public Task<IReadOnlyList<StudentReference>> ListAsync(CancellationToken token) => Task.FromResult(references);
         public Task<StudentReference?> FindAsync(Guid id, CancellationToken token) => throw new NotSupportedException();
     }
-    private sealed class Progress(IReadOnlyDictionary<Guid, RouteProgressSummary> values, bool deny) : IRouteProgressSource
+    private sealed class Progress(IReadOnlyDictionary<Guid, RouteProgressSummary> values, bool deny, bool fail, List<int> batches) : IRouteProgressSource
     {
         public Task<IReadOnlyDictionary<Guid, RouteProgressSummary>> ReadAsync(Guid actorId, IReadOnlyCollection<Guid> ids, CancellationToken token)
-            => deny ? throw new UnauthorizedAccessException() : Task.FromResult<IReadOnlyDictionary<Guid, RouteProgressSummary>>(values.Where(x => ids.Contains(x.Key)).ToDictionary(x => x.Key, x => x.Value));
+        {
+            batches.Add(ids.Count);
+            return deny ? throw new UnauthorizedAccessException() : fail ? throw new InvalidOperationException("Falla sintética") : Task.FromResult<IReadOnlyDictionary<Guid, RouteProgressSummary>>(values.Where(x => ids.Contains(x.Key)).ToDictionary(x => x.Key, x => x.Value));
+        }
     }
     private sealed class References : ICoordinationReferenceService
     {

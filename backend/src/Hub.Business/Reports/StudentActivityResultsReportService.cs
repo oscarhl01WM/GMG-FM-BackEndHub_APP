@@ -14,8 +14,21 @@ public sealed class StudentActivityResultsReportService(IStudentDirectoryReposit
     private sealed record Business(StudentCrmCacheRecord Profile, IndividualValue Name, IndividualValue Identification,
         IndividualValue Coordination);
 
-    public async Task<StudentActivityResultsPage> ListAsync(Guid actorId, StudentActivityResultsRequest request,
-        CancellationToken cancellationToken)
+    public Task<StudentActivityResultsPage> ListAsync(Guid actorId, StudentActivityResultsRequest request,
+        CancellationToken cancellationToken) => ListCoreAsync(actorId, request, false, null, cancellationToken);
+
+    public Task<StudentActivityResultsPage> ListForExportAsync(Guid actorId, StudentActivityResultsRequest request,
+        CancellationToken cancellationToken) => ListCoreAsync(actorId, request, true, null, cancellationToken);
+
+    public Task<StudentActivityResultsPage> ListForExportAsync(Guid actorId, StudentActivityResultsRequest request,
+        IReadOnlySet<Guid> authorizedBusinesses, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorizedBusinesses);
+        return ListCoreAsync(actorId, request, true, authorizedBusinesses, cancellationToken);
+    }
+
+    private async Task<StudentActivityResultsPage> ListCoreAsync(Guid actorId, StudentActivityResultsRequest request,
+        bool forExport, IReadOnlySet<Guid>? authorizedBusinesses, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Page < 1 || request.PageSize is not (10 or 25 or 50) ||
@@ -27,7 +40,7 @@ public sealed class StudentActivityResultsReportService(IStudentDirectoryReposit
         if (string.IsNullOrWhiteSpace(pipelineId)) throw new StudentCacheUnavailableException();
         var references = await students.ListAsync(cancellationToken);
         var permitted = (await authorization.AuthorizeAsync(actorId, references.Select(x => x.Id).ToArray(), cancellationToken)).ToHashSet();
-        var readable = references.Where(x => permitted.Contains(x.Id)).ToArray();
+        var readable = references.Where(x => permitted.Contains(x.Id) && (authorizedBusinesses is null || authorizedBusinesses.Contains(x.Id))).ToArray();
         var cached = await cache.ReadAsync(readable.Select(x => x.Id).ToArray(), cancellationToken, StudentCacheReadScope.IndividualResults);
         if (cached.Pending) throw new StudentCachePendingException();
         if (cached.Unavailable) throw new StudentCacheUnavailableException();
@@ -112,15 +125,27 @@ public sealed class StudentActivityResultsReportService(IStudentDirectoryReposit
             .ThenBy(x => x.Activity, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.AssignmentId).ToArray();
         var pages = (int)Math.Ceiling(sorted.Length / (double)request.PageSize);
         var page = Math.Min(request.Page, Math.Max(1, pages));
-        var pageRows = sorted.Skip((page - 1) * request.PageSize).Take(request.PageSize).ToArray();
+        var pageRows = forExport ? sorted : sorted.Skip((page - 1) * request.PageSize).Take(request.PageSize).ToArray();
         var authorizedAssignments = pageRows.Select(row => row.AssignmentId).ToHashSet();
         IReadOnlyDictionary<Guid, IndividualResult> values;
-        try { values = await results.ReadAsync(authorizedAssignments.ToArray(), cancellationToken); }
+        try
+        {
+            var combined = new Dictionary<Guid, IndividualResult>();
+            foreach (var batch in authorizedAssignments.Chunk(25))
+            {
+                var currentValues = await results.ReadAsync(batch, cancellationToken);
+                if (currentValues.Keys.Any(id => !batch.Contains(id)))
+                    throw new InvalidOperationException("La fuente devolvió un resultado fuera del alcance autorizado.");
+                foreach (var (id, value) in currentValues) combined.Add(id, value);
+            }
+            values = combined;
+        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception) when (!forExport && !cancellationToken.IsCancellationRequested)
         { values = new Dictionary<Guid, IndividualResult>(); partial = pageRows.Length > 0 || partial; }
         if (values.Keys.Any(id => !authorizedAssignments.Contains(id)))
             throw new InvalidOperationException("La fuente devolvió un resultado fuera del alcance autorizado.");
+        var readableById = readable.ToDictionary(item => item.Id);
         var items = new List<StudentActivityResultsItem>(pageRows.Length);
         foreach (var row in pageRows)
         {
@@ -131,7 +156,12 @@ public sealed class StudentActivityResultsReportService(IStudentDirectoryReposit
                     ? new IndividualRouteValue("available", new(row.RouteName, row.RouteVersion.Value)) : new IndividualRouteValue("unavailable");
             items.Add(new(row.AssignmentId, business.Name, business.Identification, business.Profile.State!,
                 Present(business.Profile.Period), business.Coordination, new(row.Activity, row.ActivityType), route,
-                result.Criterion, result.Capture, result.ActivityCompletion, result.Result, result.Modules, result.Fields));
+                result.Criterion, result.Capture, result.ActivityCompletion, result.Result, result.Modules, result.Fields,
+                Present(business.Profile.FirstName), Present(business.Profile.LastName), Present(business.Profile.Email), Present(business.Profile.Phone),
+                Present(row.StudentId.ToString()), Present(readableById[row.StudentId].HubspotDealId), Present(readableById[row.StudentId].HubspotContactId),
+                Present(readableById[row.StudentId].AssociationGeneration.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                Present(business.Profile.Pipeline), Present(business.Profile.TechnicalSpecialty), Present(business.Profile.Specialty),
+                Present(business.Profile.Archived is null ? null : business.Profile.Archived.Value ? "Sí" : "No")));
         }
         var optionEntries = businesses.Values.Where(x => !string.IsNullOrWhiteSpace(x.Profile.CoordinatorId))
             .GroupBy(x => x.Profile.CoordinatorId!, StringComparer.Ordinal)

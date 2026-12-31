@@ -1,4 +1,3 @@
-using System.Data;
 using Hub.Business.Reports;
 using Hub.Repositories.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -8,17 +7,10 @@ namespace Hub.Repositories.Reports;
 /// <summary>Instantánea de asignaciones y catálogo para negocios ya autorizados y activos.</summary>
 public sealed class ActivityTrackingReportQuery(HubDbContext db) : IActivityTrackingReportQuery
 {
-    public async Task<ActivityTrackingReportSnapshot> ReadAsync(IReadOnlyList<Guid> authorizedActiveBusinessIds,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(authorizedActiveBusinessIds);
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
-        var snapshot = await ReadProjectionAsync(authorizedActiveBusinessIds, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return snapshot;
-    }
+    public Task<ActivityTrackingReportSnapshot> ReadAsync(IReadOnlyList<Guid> authorizedActiveBusinessIds,
+        CancellationToken cancellationToken) => ReadProjectionAsync(authorizedActiveBusinessIds, cancellationToken);
 
-    // El llamador de producción mantiene una transacción serializable durante todas las lecturas.
+    // Cada consulta usa lecturas confirmadas ordinarias sin retener una transacción global.
     internal async Task<ActivityTrackingReportSnapshot> ReadProjectionAsync(IReadOnlyList<Guid> authorizedActiveBusinessIds,
         CancellationToken cancellationToken)
     {
