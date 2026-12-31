@@ -1,4 +1,5 @@
 using Hub.Models.Coverages;
+using Hub.Models.Identity;
 using System.Text.Json.Serialization;
 
 namespace Hub.Business.Coverages;
@@ -31,6 +32,7 @@ public sealed record RevokeCoverageRequest(string? Version);
 public interface ICoverageRepository
 {
     Task<Coverage?> FindAsync(Guid id, CancellationToken cancellationToken);
+    Task<IReadOnlyDictionary<Guid, UserAccount>> FindAccountsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken);
     Task<CoveragePage<Coverage>> ListAsync(CoverageView view, Guid actorId, int page, int pageSize, CancellationToken cancellationToken);
     Task<CoveragePage<CoveragePerson>> CandidatesAsync(CandidatePurpose purpose, Guid? excludedId, int page, int pageSize, CancellationToken cancellationToken);
     Task<CoveragePage<CoverageChange>> HistoryAsync(Guid coverageId, int page, int pageSize, CancellationToken cancellationToken);

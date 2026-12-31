@@ -1,6 +1,7 @@
 ﻿using Hub.Business.Coverages;
 using Hub.Models.Coverages;
 using Hub.Models.Enums;
+using Hub.Models.Identity;
 using Hub.Repositories.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,6 +11,14 @@ public sealed class CoverageRepository(HubDbContext db) : ICoverageRepository
 {
     public Task<Coverage?> FindAsync(Guid id, CancellationToken cancellationToken) =>
         db.Coverages.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+
+    public async Task<IReadOnlyDictionary<Guid, UserAccount>> FindAccountsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    {
+        if (ids.Count == 0) return new Dictionary<Guid, UserAccount>();
+        return await db.Accounts.AsNoTracking().Where(x => ids.Contains(x.Id))
+            .Select(x => new UserAccount { Id = x.Id, Email = x.Email, Role = x.Role, Status = x.Status, CreatedAtUtc = x.CreatedAtUtc })
+            .ToDictionaryAsync(x => x.Id, cancellationToken);
+    }
 
     public async Task<CoveragePage<Coverage>> ListAsync(CoverageView view, Guid actorId, int page, int pageSize, CancellationToken cancellationToken)
     {

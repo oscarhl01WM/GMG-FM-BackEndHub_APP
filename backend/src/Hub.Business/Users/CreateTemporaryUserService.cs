@@ -22,7 +22,7 @@ public sealed class CreateTemporaryUserService(
                 return IdentityResult.NotAuthorized;
             }
 
-            if (!MailAddress.TryCreate(email, out var address)
+            if (email is null || email.Length > 320 || !MailAddress.TryCreate(email, out var address)
                 || !string.Equals(email, address.Address, StringComparison.Ordinal)
                 || !Enum.IsDefined(role)
                 || PasswordPolicy.Validate(temporaryPassword).Count != 0)
