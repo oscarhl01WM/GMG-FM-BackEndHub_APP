@@ -63,7 +63,8 @@ builder.Services.AddScoped<ManageCoverageService>();
 builder.Services.AddScoped<BusinessAuthorizationService>();
 builder.Services.AddScoped<BusinessBatchAuthorizationService>();
 builder.Services.AddScoped<IActivityTrackingQuery, SqlActivityTrackingQuery>();
-builder.Services.AddScoped<IActivityTrackingResultsSource, SqlActivityTrackingResultsSource>();
+builder.Services.AddScoped<SqlActivityTrackingResultsSource>();
+builder.Services.AddScoped<IActivityTrackingResultsSource>(services => services.GetRequiredService<SqlActivityTrackingResultsSource>());
 builder.Services.AddScoped<IRouteProgressSource, SqlRouteProgressSource>();
 builder.Services.AddScoped<ICoordinationReferenceService, CoordinationReferenceService>();
 builder.Services.AddScoped<ActivityTrackingService>();
@@ -146,6 +147,8 @@ builder.Services.AddScoped<IActivityResultMutationAuthorizer, ActivityResultMuta
 builder.Services.AddScoped<IBulkActivityResultMutationAuthorizer, ActivityResultMutationAuthorizer>();
 builder.Services.AddScoped<GradeHistoryAuthorization>();
 builder.Services.AddScoped<IGradeHistoryQuery, GradeHistoryQuery>();
+builder.Services.AddScoped<IStudentGradeRevisionsQuery, StudentGradeRevisionsQuery>();
+builder.Services.AddScoped<StudentHistoryService>();
 builder.Services.AddScoped<IStudentActivityAssignmentQuery, StudentActivityAssignmentQuery>();
 builder.Services.AddScoped<IActivityResultQuery, ActivityResultQuery>();
 builder.Services.AddScoped<IManualRouteLinkRepository, ManualRouteLinkRepository>();

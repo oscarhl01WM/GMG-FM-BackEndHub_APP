@@ -16,13 +16,28 @@ public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapab
         ArgumentNullException.ThrowIfNull(authorizedAssignmentIds);
         ArgumentNullException.ThrowIfNull(authorizedFieldKeys);
         cancellationToken.ThrowIfCancellationRequested();
+        if (!authorizedAssignmentIds.Any(id => id != Guid.Empty)) return new(new Dictionary<Guid, TrackingEvaluation>(), new Dictionary<TrackingFieldKey, TrackingValue>());
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var result = await ReadWithinTransactionAsync(authorizedAssignmentIds, authorizedFieldKeys, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    /// <summary>Reutiliza una transacción que ya autorizó las asignaciones indicadas.</summary>
+    public async Task<TrackingResults> ReadWithinTransactionAsync(IReadOnlyList<Guid> authorizedAssignmentIds,
+        IReadOnlyList<TrackingFieldKey> authorizedFieldKeys, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authorizedAssignmentIds);
+        ArgumentNullException.ThrowIfNull(authorizedFieldKeys);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (db.Database.IsSqlServer() && db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("La lectura requiere una transacción autorizada.");
         var evaluations = new Dictionary<Guid, TrackingEvaluation>();
         var fields = new Dictionary<TrackingFieldKey, TrackingValue>();
         var ids = authorizedAssignmentIds.Where(id => id != Guid.Empty).Distinct().ToArray();
         var requested = authorizedFieldKeys.Where(key => key.AssignmentId != Guid.Empty && key.FieldId != Guid.Empty).ToHashSet();
         if (ids.Length == 0) return new(evaluations, fields);
 
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         // Leer antes del bloqueo de capacidad evita invertir el orden de bloqueo de los escritores de resultados.
         var rows = await (from assignment in db.ActivityAssignments.AsNoTracking()
                           where ids.Contains(assignment.Id)
@@ -49,7 +64,6 @@ public sealed class SqlActivityTrackingResultsSource(HubDbContext db, ISyncCapab
                 if (requested.Contains(key)) fields.Add(key, value);
             }
         }
-        await transaction.CommitAsync(cancellationToken);
         return new(evaluations, fields);
     }
 }

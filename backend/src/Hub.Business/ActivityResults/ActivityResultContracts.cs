@@ -46,7 +46,10 @@ public sealed class ActivityResultWriteException(string code) : Exception(code)
 public sealed record AssignmentListSource(Guid AssignmentId, Guid StudentId, Guid ActivityId, string ActivityName,
     string TypeName, bool LinkedToRoute, bool Active, string? CriterionState, bool IsComplete);
 public sealed record StudentActivityAssignmentItem(Guid AssignmentId, Guid ActivityId, string ActivityName, string TypeName,
-    string Source, string Status, bool CanEdit, string? CriterionState, bool IsComplete);
+    string Source, string Status, bool CanEdit, string? CriterionState, bool IsComplete)
+{
+    public string? ActivityState { get; init; }
+}
 public sealed record StudentActivityAssignmentPage(IReadOnlyList<StudentActivityAssignmentItem> Items, int Offset, int Limit, bool HasMore);
 public sealed record StudentActivityAssignmentQueryResult(string Code, StudentActivityAssignmentPage? Page = null);
 

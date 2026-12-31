@@ -117,6 +117,27 @@ public sealed class SqlActivityTrackingResultsSourceTests
     }
 
     [Fact]
+    public async Task ExistingTransactionReadUsesTheSameProjectionAndEvidenceRules()
+    {
+        await using var db = Database();
+        var approved = Guid.NewGuid(); var pending = Guid.NewGuid(); var unavailable = Guid.NewGuid(); var field = Guid.NewGuid();
+        db.ActivityAssignments.AddRange(Assignment(approved, Guid.NewGuid(), field), Assignment(pending, Guid.NewGuid(), field), Assignment(unavailable, Guid.NewGuid(), field));
+        db.ActivityResults.AddRange(Result(approved, field, 80, "Dato"), Result(unavailable, field, 90, "Dato"));
+        await db.SaveChangesAsync();
+        var source = new SqlActivityTrackingResultsSource(db, new Guard(SyncCapabilityState.SendingEnabled),
+            new Evidence(id => id == unavailable ? SyncEvidenceReadResult.Unavailable() : SyncEvidenceReadResult.AuthoritativeAbsent()));
+
+        var normal = await source.ReadAsync([approved, pending, unavailable], [], default);
+        var withinTransaction = await source.ReadWithinTransactionAsync([approved, pending, unavailable], [], default);
+
+        Assert.Equal("approved", withinTransaction.Evaluations[approved].ActivityState.Value);
+        Assert.Equal("pending", withinTransaction.Evaluations[pending].ActivityState.Value);
+        Assert.DoesNotContain(unavailable, withinTransaction.Evaluations.Keys);
+        Assert.Equal(normal.Evaluations[approved].ActivityState.Value, withinTransaction.Evaluations[approved].ActivityState.Value);
+        Assert.Equal(normal.Evaluations[pending].ActivityState.Value, withinTransaction.Evaluations[pending].ActivityState.Value);
+    }
+
+    [Fact]
     public async Task DoesNotReturnFieldsNotExplicitlyRequestedOrFromAnotherSnapshot()
     {
         await using var db = Database();
