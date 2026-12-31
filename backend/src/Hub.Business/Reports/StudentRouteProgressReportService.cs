@@ -138,12 +138,13 @@ public sealed class StudentRouteProgressReportService(IStudentDirectoryRepositor
             .Where(r => r is { Status: "available", VersionId: not null, VersionNumber: not null, Name: not null })
             .GroupBy(r => r!.VersionId!.Value).Select(g => new IndividualOption("ref:" + g.Key.ToString("D"),
                 g.First()!.Name! + " · v" + g.First()!.VersionNumber)).OrderBy(x => x.Label, StringComparer.OrdinalIgnoreCase).ToArray();
-        partial |= routePartial || trackingPartial || routeOptionsPartial;
+        var resultsPartial = partial || routePartial || trackingPartial;
+        partial = resultsPartial || routeOptionsPartial;
         return new(entries, page, request.PageSize, sorted.Length, totalPages, page != request.Page,
             new(periods, routes, ownerOptions), selectedCoordination,
             new(partial, cached.OldestAffectedAtUtc is not null, cached.OldestAffectedAtUtc,
                 routePartial, trackingPartial, cached.Partial && request.Period is not null,
-                cached.Partial && selectedOwner is not null, routeOptionsPartial, cached.Partial, cached.Partial));
+                cached.Partial && selectedOwner is not null, routeOptionsPartial, cached.Partial, cached.Partial, resultsPartial));
     }
 
     private static IndividualValue Present(string? value) => string.IsNullOrWhiteSpace(value)

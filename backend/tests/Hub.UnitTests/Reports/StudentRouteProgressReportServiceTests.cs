@@ -36,6 +36,7 @@ public sealed class StudentRouteProgressReportServiceTests
         Assert.Empty(page.Items);
         Assert.True(page.DataStatus.Partial);
         Assert.True(page.DataStatus.TrackingFilterPartial);
+        Assert.True(page.DataStatus.ResultsPartial);
     }
 
     [Fact]
@@ -46,6 +47,18 @@ public sealed class StudentRouteProgressReportServiceTests
         var page = await f.Read(new() { BusinessState = "Egresado", TrackingStatus = "green" });
         Assert.Empty(page.Items);
         Assert.False(page.DataStatus.TrackingFilterPartial);
+    }
+
+    [Fact]
+    public async Task UnavailableRouteForExcludedBusinessOnlyMakesOptionsPartial()
+    {
+        var f = new Fixture();
+        f.Add("Activo", "2025", "Ana", unavailable: true);
+        var page = await f.Read(new() { BusinessState = "Egresado" });
+        Assert.Empty(page.Items);
+        Assert.True(page.DataStatus.Partial);
+        Assert.True(page.DataStatus.RouteOptionsPartial);
+        Assert.False(page.DataStatus.ResultsPartial);
     }
 
     [Fact]
