@@ -7,6 +7,29 @@ namespace Hub.UnitTests.Coverages;
 public sealed class AdminCoverageTests
 {
     [Fact]
+    public async Task ListAndHistory_LoadPeopleOncePerPage()
+    {
+        var f = new CoverageTestFixture();
+        var admin = f.AddAccount(UserRole.SuperAdmin);
+        var owner = f.AddAccount();
+        var delegated = f.AddAccount();
+        var first = await f.Service.CreateAsync(admin.Id, new(owner.Id, delegated.Id, new(2026, 12, 20), new(2026, 12, 25)), default);
+        await f.Service.CreateAsync(admin.Id, new(owner.Id, delegated.Id, new(2026, 12, 26), new(2026, 12, 27)), default);
+        var before = f.AccountSingleReads;
+        var list = await f.Service.ListAsync(admin.Id, CoverageView.All, 1, 50, default);
+        Assert.Equal(2, list.Value!.Items.Count);
+        Assert.Equal(admin.Id, list.Value.Items[0].CreatedBy.Id);
+        Assert.Equal(before + 1, f.AccountSingleReads);
+        Assert.Equal(1, f.AccountBatchReads);
+
+        before = f.AccountSingleReads;
+        var history = await f.Service.HistoryAsync(admin.Id, first.Value!.Id, 1, 50, default);
+        Assert.Equal(admin.Id, Assert.Single(history.Value!.Items).Actor.Id);
+        Assert.Equal(before + 1, f.AccountSingleReads);
+        Assert.Equal(2, f.AccountBatchReads);
+    }
+
+    [Fact]
     public async Task AdminCanManageAnyCoverageAndInspectHistory()
     {
         var f = new CoverageTestFixture();

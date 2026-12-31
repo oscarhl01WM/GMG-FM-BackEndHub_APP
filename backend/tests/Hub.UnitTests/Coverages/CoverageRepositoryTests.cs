@@ -12,6 +12,24 @@ namespace Hub.UnitTests.Coverages;
 public sealed class CoverageRepositoryTests
 {
     [Fact]
+    public async Task FindAccounts_ReturnsOnlyRequestedAccountsWithoutCredentials()
+    {
+        var options = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;
+        await using var db = new HubDbContext(options);
+        var first = new UserAccount { Id = Guid.NewGuid(), Email = "first@example.test", Role = UserRole.Coordination, Status = UserAccountStatus.Active, PasswordHash = "synthetic", CreatedAtUtc = DateTimeOffset.UnixEpoch };
+        var other = new UserAccount { Id = Guid.NewGuid(), Email = "other@example.test", Role = UserRole.SuperAdmin, Status = UserAccountStatus.Active, CreatedAtUtc = DateTimeOffset.UnixEpoch };
+        db.Accounts.AddRange(first, other);
+        await db.SaveChangesAsync();
+        var repository = new CoverageRepository(db);
+        var result = await repository.FindAccountsAsync([first.Id, first.Id, Guid.NewGuid()], default);
+        var account = Assert.Single(result).Value;
+        Assert.Equal(first.Email, account.Email);
+        Assert.Equal(first.Role, account.Role);
+        Assert.Null(account.PasswordHash);
+        Assert.Empty(await repository.FindAccountsAsync([], default));
+    }
+
+    [Fact]
     public async Task OwnedList_FiltersBeforeCountingAndPaging()
     {
         var options = new DbContextOptionsBuilder<HubDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options;

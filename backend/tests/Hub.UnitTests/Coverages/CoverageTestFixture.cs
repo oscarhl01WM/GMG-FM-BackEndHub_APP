@@ -15,6 +15,8 @@ internal sealed class CoverageTestFixture : IUserAccountRepository, ICoverageRep
     public List<CoverageChange> Changes { get; } = [];
     public List<SecurityEvent> Events { get; } = [];
     public int ExpectedVersionChecks { get; private set; }
+    public int AccountBatchReads { get; private set; }
+    public int AccountSingleReads { get; private set; }
     public ManageCoverageService Service => new(this, this, this, this, this, new LocalDateProvider(this));
     public UserAccount AddAccount(UserRole role = UserRole.Coordination, UserAccountStatus status = UserAccountStatus.Active)
     {
@@ -23,7 +25,12 @@ internal sealed class CoverageTestFixture : IUserAccountRepository, ICoverageRep
         Accounts.Add(account.Id, account);
         return account;
     }
-    public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken) => Task.FromResult(Accounts.GetValueOrDefault(id));
+    public Task<UserAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken) { AccountSingleReads++; return Task.FromResult(Accounts.GetValueOrDefault(id)); }
+    public Task<IReadOnlyDictionary<Guid, UserAccount>> FindAccountsAsync(IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken)
+    {
+        AccountBatchReads++;
+        return Task.FromResult<IReadOnlyDictionary<Guid, UserAccount>>(Accounts.Where(pair => ids.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value));
+    }
     public Task<UserAccount?> FindByEmailAsync(string email, CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task<IReadOnlyList<UserAccount>> ListAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
     public Task<int> CountActiveSuperAdminsAsync(CancellationToken cancellationToken) => throw new NotSupportedException();

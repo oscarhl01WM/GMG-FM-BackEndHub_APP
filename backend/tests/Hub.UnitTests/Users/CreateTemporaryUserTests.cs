@@ -8,6 +8,18 @@ namespace Hub.UnitTests.Users;
 
 public sealed class CreateTemporaryUserTests
 {
+    [Theory]
+    [InlineData(307, IdentityResult.Success)]
+    [InlineData(308, IdentityResult.InvalidInput)]
+    public async Task Create_EmailLength_MatchesDatabaseColumn(int localLength, IdentityResult expected)
+    {
+        var f = new Fixture();
+        var email = new string('a', localLength) + "@example.test";
+        var result = await f.Service.CreateAsync(f.Admin.Id, email, UserRole.Coordination, "Valid temporary 123", default);
+        Assert.Equal(expected, result);
+        Assert.Equal(expected == IdentityResult.Success ? 2 : 1, f.Accounts.Count);
+    }
+
     [Fact]
     public async Task Create_RequiresChangeAndStoresOnlyHash()
     {

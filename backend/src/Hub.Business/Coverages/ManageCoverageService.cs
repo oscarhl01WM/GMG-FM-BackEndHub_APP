@@ -110,11 +110,15 @@ public sealed class ManageCoverageService(
         if (!Enum.IsDefined(view) || page < 1 || pageSize is < 1 or > 100)
             return CoverageResult<CoveragePage<CoverageDto>>.Failure(CoverageResultCode.Invalid);
         var data = await coverages.ListAsync(view, actor.Id, page, pageSize, token);
+        var people = await coverages.FindAccountsAsync(data.Items.SelectMany(coverage => new[]
+            { coverage.CoveredAccountId, coverage.DelegateAccountId, coverage.CreatedByAccountId }).Distinct().ToArray(), token);
         var items = new List<CoverageDto>();
         foreach (var coverage in data.Items)
         {
-            var mapped = await MapResultAsync(coverage, view != CoverageView.Received, token);
-            if (mapped.Value is not null) items.Add(mapped.Value);
+            if (people.TryGetValue(coverage.CoveredAccountId, out var owner) &&
+                people.TryGetValue(coverage.DelegateAccountId, out var delegated) &&
+                people.TryGetValue(coverage.CreatedByAccountId, out var creator))
+                items.Add(await MapAsync(coverage, owner, delegated, creator, view != CoverageView.Received));
         }
         return CoverageResult<CoveragePage<CoverageDto>>.Success(new(items, page, pageSize, data.TotalCount));
     }
@@ -165,11 +169,11 @@ public sealed class ManageCoverageService(
         if (coverage is null || !CanManage(actor, coverage)) { await RecordDeniedAsync(actorId, SecurityEventAction.BusinessReadDenied, id, token); return CoverageResult<CoveragePage<CoverageHistoryDto>>.Failure(CoverageResultCode.NotFound); }
         if (page < 1 || pageSize is < 1 or > 100) return CoverageResult<CoveragePage<CoverageHistoryDto>>.Failure(CoverageResultCode.Invalid);
         var history = await coverages.HistoryAsync(id, page, pageSize, token);
+        var people = await coverages.FindAccountsAsync(history.Items.Select(item => item.ActorAccountId).Distinct().ToArray(), token);
         var items = new List<CoverageHistoryDto>();
         foreach (var item in history.Items)
         {
-            var person = await accounts.FindByIdAsync(item.ActorAccountId, token);
-            if (person is null) continue;
+            if (!people.TryGetValue(item.ActorAccountId, out var person)) continue;
             items.Add(new(item.Id, item.Action.ToString(), item.OccurredAtUtc, Person(person), item.PreviousStartDate,
                 item.PreviousEndDate, item.NewStartDate, item.NewEndDate, item.SecurityEventId));
         }
