@@ -20,13 +20,16 @@ public sealed class ActivityTemplateRulesTests
         Assert.False(ActivityTemplateRules.IsValid(valid with { Modules = [new(Guid.NewGuid(), "", new("attendance", null))] }, criterion, "[]"));
     }
 
-    [Fact]
-    public void NonModularCriterionAllowsModulesAndOnlyLocalTextFields()
+    [Theory]
+    [InlineData("passFail", null)]
+    [InlineData("attendance", null)]
+    [InlineData("minimumGrade", 70)]
+    public void NonModularCriterionRejectsModulesAndAllowsLocalTextFields(string kind, int? minimum)
     {
-        var criterion = new ActivityCriterion("passFail", null);
-        var value = Empty() with { Modules = [new(Guid.NewGuid(), "Módulo", new("minimumGrade", 70))],
-            LocalFields = [new(Guid.NewGuid(), "Notas", "text", false)] };
+        var criterion = new ActivityCriterion(kind, minimum is null ? null : (decimal)minimum.Value);
+        var value = Empty() with { LocalFields = [new(Guid.NewGuid(), "Notas", "text", false)] };
         Assert.True(ActivityTemplateRules.IsValid(value, criterion, "[]"));
+        Assert.False(ActivityTemplateRules.IsValid(value with { Modules = [new(Guid.NewGuid(), "Módulo", new("attendance", null))] }, criterion, "[]"));
         Assert.False(ActivityTemplateRules.IsValid(value with { LocalFields = [new(Guid.NewGuid(), "Notas", "select", false)] }, criterion, "[]"));
         Assert.False(ActivityTemplateRules.IsValid(value, null, "[]"));
     }

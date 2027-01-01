@@ -14,7 +14,9 @@ public static class ActivityTemplateRules
     public static bool IsValid(ActivityTemplateView? value, ActivityCriterion? criterion, string previousProperties)
     {
         if (value is not { SchemaVersion: 1, SpecialProperties: not null, Modules: not null, LocalFields: not null } ||
-            !ActivityCriteriaRules.IsValidForActivity(criterion) || (criterion!.Kind == "modules" && value.Modules.Count == 0)) return false;
+            !ActivityCriteriaRules.IsValidForActivity(criterion) ||
+            (criterion!.Kind == "modules" && value.Modules.Count == 0) ||
+            (criterion.Kind != "modules" && value.Modules.Count != 0)) return false;
         if (!ActivityConfigurationRules.IsValid(previousProperties, JsonSerializer.Serialize(value.SpecialProperties, JsonOptions))) return false;
         var ids = new HashSet<Guid>(value.SpecialProperties.Select(property => property.Id));
         foreach (var module in value.Modules)

@@ -71,6 +71,8 @@ public sealed class ActivitiesController(IActivityCatalogRepository catalog, Syn
             return BadRequest(new { code = "invalid_template", message = "Revisa la plantilla de la actividad." });
         if (request.Criterion!.Kind == "modules" && request.ActivityTemplate.Modules.Count == 0)
             return BadRequest(new { code = "modules_required", message = "Agrega al menos un módulo." });
+        if (request.Criterion.Kind != "modules" && request.ActivityTemplate.Modules.Count != 0)
+            return BadRequest(new { code = "modules_not_allowed", message = "Solo las actividades con criterio por módulos pueden tener módulos." });
         if (request.ActivityTemplate.Modules.Any(module => module is null || string.IsNullOrWhiteSpace(module.Name) || !ActivityCriteriaRules.IsValidForModule(module.Criterion)))
             return BadRequest(new { code = "invalid_module", message = "Cada módulo necesita nombre y criterio válido." });
         if (request.ActivityTemplate.LocalFields.Any(field => field is null || string.IsNullOrWhiteSpace(field.Name) || field.PropertyType != "text"))
