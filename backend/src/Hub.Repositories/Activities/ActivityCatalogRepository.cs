@@ -44,7 +44,9 @@ public sealed class ActivityCatalogRepository(HubDbContext db, IClock clock) : I
             ActivityTypeQueryService.ReadSpecialProperties(item.SpecialProperties, true), criteria,
             Convert.ToBase64String(item.Version), item.CreatedBy, item.CreatedAt,
             item.LastEditedBy, item.LastEditedAt) { ActivityTemplate = template, PrincipalSource = new(result.InternalName, result.PropertyType, item.SourceValue), ConfigurationStatus = valid ? "ready" : "pending_configuration",
-                ConfigurationIssues = valid ? [] : ["Completa el criterio y los módulos requeridos."] };
+                ConfigurationIssues = valid ? [] : criteria.FirstOrDefault()?.Kind != "modules" && template.Modules?.Count > 0
+                    ? ["Quita los módulos o selecciona el criterio de completitud de módulos."]
+                    : ["Completa el criterio y los módulos requeridos."] };
     }
 
     public async Task<ActivityConfigurationWriteResult> UpdateTemplateAsync(Guid id, byte[] expectedVersion,

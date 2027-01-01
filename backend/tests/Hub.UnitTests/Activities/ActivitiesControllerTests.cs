@@ -67,6 +67,25 @@ public sealed class ActivitiesControllerTests
         Assert.False(catalog.Updated);
     }
 
+    [Theory]
+    [InlineData("attendance", null)]
+    [InlineData("passFail", null)]
+    [InlineData("minimumGrade", 70)]
+    public async Task RejectsModulesForNonModularCriteria(string kind, int? minimum)
+    {
+        var catalog = new Catalog();
+        var controller = Create(catalog);
+        var context = new DefaultHttpContext();
+        context.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString())], "test"));
+        controller.ControllerContext = new ControllerContext { HttpContext = context };
+        var template = new ActivityTemplateView(1, [], [new(Guid.NewGuid(), "Módulo", new("attendance", null))], []);
+        var request = new UpdateActivityConfigurationRequest(Convert.ToBase64String(new byte[8]), template, new ActivityCriterion(kind, minimum is null ? null : (decimal)minimum.Value));
+
+        var error = Assert.IsType<BadRequestObjectResult>(await controller.UpdateConfiguration(Guid.NewGuid(), request, CancellationToken.None));
+        Assert.Contains("modules_not_allowed", error.Value!.ToString());
+        Assert.False(catalog.Updated);
+    }
+
     [Fact]
     public async Task ActiveAssignmentReturnsConflictWithActionableMessage()
     {
